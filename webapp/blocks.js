@@ -1,4 +1,4 @@
-/** Каталог блоков статьи, шаблоны создания и безопасный клиентский предпросмотр. */
+/** Каталог блоков статьи, конвертер типов текстовых блоков и безопасный предпросмотр. */
 
 export const BLOCK_CATALOG = [
   { type: "heading", label: "Заголовок" },
@@ -24,6 +24,26 @@ export const BLOCK_CATALOG = [
   { type: "divider", label: "Разделитель" },
   { type: "footer", label: "Подвал" },
 ];
+
+/** Типы текстовых блоков, между которыми можно переключаться без потери текста. */
+export const TEXT_BLOCK_TYPES = [
+  "heading",
+  "paragraph",
+  "blockquote",
+  "expandable_blockquote",
+  "pullquote",
+  "details",
+  "bullet_list",
+  "ordered_list",
+  "checklist",
+  "footer",
+];
+
+const TEXT_BLOCK_TYPE_SET = new Set(TEXT_BLOCK_TYPES);
+
+export function isTextBlock(type) {
+  return TEXT_BLOCK_TYPE_SET.has(type);
+}
 
 export const CODE_LANGUAGES = [
   "",
@@ -121,6 +141,112 @@ export function createDefaultBlock(type) {
       return { type, text: "" };
     default:
       return { type: "paragraph", text: "" };
+  }
+}
+
+function splitTextToLines(rawText) {
+  const normalized = String(rawText ?? "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+  const lines = normalized.split("\n").map((line) => line.trim());
+  const nonEmpty = lines.filter((line) => line.length > 0);
+  return nonEmpty.length ? nonEmpty : [""];
+}
+
+function extractTextLinesFromBlock(block) {
+  if (block.type === "checklist") {
+    const items = Array.isArray(block.items) ? block.items : [];
+    const lines = items.map((item) => String(item?.text ?? "").trim());
+    return lines.length ? lines : [""];
+  }
+  if (block.type === "bullet_list" || block.type === "ordered_list") {
+    const items = Array.isArray(block.items) ? block.items : [];
+    const lines = items.map((item) => String(item ?? "").trim());
+    return lines.length ? lines : [""];
+  }
+  if (block.type === "details") {
+    const body = String(block.text ?? "").trim();
+    if (body) return splitTextToLines(body);
+    const summary = String(block.summary ?? "").trim();
+    return summary && summary !== "Развернуть подробности" && summary !== "Подробности" ? [summary] : [""];
+  }
+  return splitTextToLines(block.text);
+}
+
+/**
+ * Конвертирует текстовый блок в другой текстовый тип с сохранением содержимого.
+ * Для нетекстовых блоков возвращает исходный объект без изменений.
+ */
+export function convertTextBlock(block, targetType) {
+  if (!block || !isTextBlock(block.type) || !isTextBlock(targetType)) {
+    return block;
+  }
+  if (block.type === targetType) {
+    return block;
+  }
+
+  const lines = extractTextLinesFromBlock(block);
+  const joinedMultiline = lines.join("<br/>");
+  const joinedSingleLine = lines.filter(Boolean).join(" ");
+  const preservedCredit = String(block.credit ?? "");
+
+  switch (targetType) {
+    case "heading":
+      return {
+        type: "heading",
+        level: Number(block.level) || 2,
+        text: joinedSingleLine,
+        anchor: String(block.anchor ?? ""),
+      };
+    case "paragraph":
+      return {
+        type: "paragraph",
+        text: joinedMultiline,
+      };
+    case "blockquote":
+    case "expandable_blockquote":
+    case "pullquote":
+      return {
+        type: targetType,
+        text: joinedMultiline,
+        credit: preservedCredit,
+      };
+    case "details":
+      return {
+        type: "details",
+        summary: String(block.summary ?? "").trim() || "Подробности",
+        text: joinedMultiline,
+        is_open: Boolean(block.is_open),
+      };
+    case "bullet_list":
+      return {
+        type: "bullet_list",
+        items: lines,
+      };
+    case "ordered_list":
+      return {
+        type: "ordered_list",
+        start: Number(block.start) || 1,
+        list_type: String(block.list_type || "1"),
+        reversed: Boolean(block.reversed),
+        items: lines,
+      };
+    case "checklist":
+      return {
+        type: "checklist",
+        items:
+          block.type === "checklist"
+            ? block.items
+            : lines.map((text) => ({ text, checked: false })),
+      };
+    case "footer":
+      return {
+        type: "footer",
+        text: joinedMultiline,
+      };
+    default:
+      return block;
   }
 }
 

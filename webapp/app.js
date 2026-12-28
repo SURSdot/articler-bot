@@ -1,14 +1,17 @@
-/** Главный контроллер Articler: темы, фуллскрин на десктопе, импорт разметки, индивидуальные счётчики, автосохранение и публикация. */
+/** Главный контроллер Articler: темы, фуллскрин на десктопе, смена типа текстовых блоков, загрузка медиа с устройства, импорт и публикация. */
 
-import { api } from "./api.js?v=9";
+import { api } from "./api.js?v=10";
 import {
   BLOCK_CATALOG,
   CODE_LANGUAGES,
   INLINE_TOOLS,
+  TEXT_BLOCK_TYPES,
+  convertTextBlock,
   createDefaultBlock,
   getBlockLabel,
+  isTextBlock,
   renderSafePreviewHtml,
-} from "./blocks.js?v=9";
+} from "./blocks.js?v=10";
 
 const tg = window.Telegram?.WebApp;
 
@@ -16,6 +19,20 @@ const THEME_STORAGE_KEY = "article_studio_theme";
 const AUTOSAVE_DELAY_MS = 1000;
 const TOAST_DURATION_MS = 3200;
 const DESKTOP_PLATFORMS = new Set(["tdesktop", "macos", "web", "weba", "webk", "unigram"]);
+
+const MEDIA_ACCEPT_MAP = {
+  photo: "image/jpeg,image/png,image/webp",
+  video: "video/mp4,video/webm",
+  audio: "audio/mpeg,audio/ogg,audio/mp4,audio/x-wav",
+  document: "application/pdf,application/zip,text/plain",
+};
+
+const MEDIA_UPLOAD_LABELS = {
+  photo: "Загрузить фото",
+  video: "Загрузить видео",
+  audio: "Загрузить аудио",
+  document: "Загрузить файл",
+};
 
 const state = {
   user: null,
@@ -264,7 +281,6 @@ function switchView(viewName) {
   state.activeTab = viewName;
   const isArticles = viewName === "articles";
 
-  // Счётчик, полоса лимита, статус и кнопка «Сохранить» показываются только внутри открытой статьи
   els.tabs.classList.toggle("hidden", isArticles);
   els.btnSaveNow.classList.toggle("hidden", isArticles);
   els.usagePill.classList.toggle("hidden", isArticles);
@@ -717,6 +733,71 @@ function makeMediaPicker(kindFilter, currentId, onPick) {
   return makeSelect(options, currentId || "", onPick);
 }
 
+/** Кнопка прямой загрузки файла с телефона/ПК прямо внутри медиаблока. */
+function makeInlineMediaUpload(expectedKind, onUploaded) {
+  const wrap = document.createElement("div");
+  wrap.className = "block-media-actions";
+
+  const label = document.createElement("label");
+  label.className = "btn btn--secondary btn--sm upload-trigger";
+  const textSpan = document.createElement("span");
+  textSpan.textContent = MEDIA_UPLOAD_LABELS[expectedKind] || "Загрузить файл";
+
+  const input = document.createElement("input");
+  input.type = "file";
+  input.hidden = true;
+  input.accept = MEDIA_ACCEPT_MAP[expectedKind] || "";
+
+  input.addEventListener("change", async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    const prevLabel = textSpan.textContent;
+    label.classList.add("is-loading");
+    textSpan.textContent = "Загрузка…";
+    try {
+      const res = await api.uploadMedia(file, file.name);
+      state.media.unshift(res.item);
+      onUploaded(res.item);
+      scheduleAutosave();
+      renderBlocks();
+      haptic("light");
+      showToast("Файл загружен");
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      label.classList.remove("is-loading");
+      textSpan.textContent = prevLabel;
+      input.value = "";
+    }
+  });
+
+  label.append(textSpan, input);
+  wrap.appendChild(label);
+  return wrap;
+}
+
+function resolvePhotoPreviewUrl(mediaId, externalUrl) {
+  if (mediaId) {
+    const asset = state.media.find((m) => m.id === mediaId);
+    if (asset?.preview_url) return asset.preview_url;
+  }
+  const cleanUrl = String(externalUrl || "").trim();
+  if (cleanUrl.startsWith("https://") || cleanUrl.startsWith("http://")) {
+    return cleanUrl;
+  }
+  return "";
+}
+
+function maybeBuildPhotoThumb(mediaId, externalUrl, altText) {
+  const src = resolvePhotoPreviewUrl(mediaId, externalUrl);
+  if (!src) return null;
+  const img = document.createElement("img");
+  img.className = "block-media-thumb";
+  img.src = src;
+  img.alt = altText || "Превью изображения";
+  return img;
+}
+
 /* --- Рендер редактора блоков --- */
 
 function renderBlockBody(block, bodyEl) {
@@ -939,9 +1020,28 @@ function renderBlockBody(block, bodyEl) {
   }
 
   if (["photo", "video", "audio", "document"].includes(t)) {
+    bodyEl.appendChild(
+      makeInlineMediaUpload(t, (uploaded) => {
+        block.media_id = uploaded.id;
+        block.url = "";
+      })
+    );
+
+    if (t === "photo") {
+      const thumb = maybeBuildPhotoThumb(block.media_id, block.url, block.caption);
+      if (thumb) bodyEl.appendChild(thumb);
+    }
+
     bodyEl.append(
-      makeField("Файл из медиатеки", makeMediaPicker(t, block.media_id, (v) => (block.media_id = v))),
-      makeField("Внешний HTTPS URL", makeInput(block.url, "https://...", (v) => (block.url = v))),
+      makeField("Файл из медиатеки", makeMediaPicker(t, block.media_id, (v) => {
+        block.media_id = v;
+        if (v) block.url = "";
+        renderBlocks();
+      })),
+      makeField("Внешний HTTPS URL", makeInput(block.url, "https://...", (v) => {
+        block.url = v;
+        if (v.trim()) block.media_id = "";
+      })),
       makeField("Подпись", makeInput(block.caption, "Необязательно", (v) => (block.caption = v))),
       makeField("Источник или автор", makeInput(block.credit, "Необязательно", (v) => (block.credit = v)))
     );
@@ -966,6 +1066,7 @@ function renderBlockBody(block, bodyEl) {
     block.items.forEach((item, idx) => {
       const sub = document.createElement("div");
       sub.className = "sub-block";
+      const itemKind = item.kind || "photo";
       const row = document.createElement("div");
       row.className = "row-2";
       const allowedKinds = t === "slideshow" ? ["photo", "video"] : ["photo", "video", "audio", "document"];
@@ -974,7 +1075,7 @@ function renderBlockBody(block, bodyEl) {
           "Тип",
           makeSelect(
             allowedKinds.map((k) => ({ value: k, label: k })),
-            item.kind || "photo",
+            itemKind,
             (v) => {
               item.kind = v;
               item.media_id = "";
@@ -982,11 +1083,28 @@ function renderBlockBody(block, bodyEl) {
             }
           )
         ),
-        makeField("Медиатека", makeMediaPicker(item.kind || "photo", item.media_id, (v) => (item.media_id = v)))
+        makeField("Медиатека", makeMediaPicker(itemKind, item.media_id, (v) => {
+          item.media_id = v;
+          if (v) item.url = "";
+          renderBlocks();
+        }))
       );
       sub.append(
+        makeInlineMediaUpload(itemKind, (uploaded) => {
+          item.media_id = uploaded.id;
+          item.url = "";
+        })
+      );
+      if (itemKind === "photo") {
+        const thumb = maybeBuildPhotoThumb(item.media_id, item.url, block.caption);
+        if (thumb) sub.appendChild(thumb);
+      }
+      sub.append(
         row,
-        makeField("Внешний HTTPS URL", makeInput(item.url, "https://...", (v) => (item.url = v))),
+        makeField("Внешний HTTPS URL", makeInput(item.url, "https://...", (v) => {
+          item.url = v;
+          if (v.trim()) item.media_id = "";
+        })),
         makeBtn("Убрать элемент", "btn btn--danger btn--sm", () => {
           block.items.splice(idx, 1);
           scheduleAutosave();
@@ -1105,6 +1223,35 @@ function renderBlockBody(block, bodyEl) {
   }
 }
 
+function buildBlockTypeHeader(block, index, blocks) {
+  if (!isTextBlock(block.type)) {
+    const label = document.createElement("span");
+    label.className = "block-row__type";
+    label.textContent = getBlockLabel(block.type);
+    return label;
+  }
+
+  const sel = document.createElement("select");
+  sel.className = "block-type-select";
+  sel.setAttribute("aria-label", `Тип блока ${index + 1}`);
+  for (const typeName of TEXT_BLOCK_TYPES) {
+    const opt = document.createElement("option");
+    opt.value = typeName;
+    opt.textContent = getBlockLabel(typeName);
+    if (typeName === block.type) opt.selected = true;
+    sel.appendChild(opt);
+  }
+  sel.addEventListener("change", () => {
+    const nextType = sel.value;
+    if (nextType === block.type) return;
+    blocks[index] = convertTextBlock(block, nextType);
+    scheduleAutosave();
+    renderBlocks();
+    haptic("light");
+  });
+  return sel;
+}
+
 function renderBlocks() {
   els.blocksContainer.innerHTML = "";
   const blocks = state.activeArticle?.blocks || [];
@@ -1123,9 +1270,7 @@ function renderBlocks() {
     const head = document.createElement("div");
     head.className = "block-row__head";
 
-    const typeLabel = document.createElement("span");
-    typeLabel.className = "block-row__type";
-    typeLabel.textContent = getBlockLabel(block.type);
+    const typeControl = buildBlockTypeHeader(block, index, blocks);
 
     const controls = document.createElement("div");
     controls.className = "block-row__controls";
@@ -1154,7 +1299,7 @@ function renderBlocks() {
     del.setAttribute("aria-label", "Удалить блок");
 
     controls.append(up, down, del);
-    head.append(typeLabel, controls);
+    head.append(typeControl, controls);
 
     const body = document.createElement("div");
     body.className = "block-row__body";
