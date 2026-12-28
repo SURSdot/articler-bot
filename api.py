@@ -112,6 +112,8 @@ def create_api_app(
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        if not request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     app.add_middleware(

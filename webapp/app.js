@@ -1,6 +1,6 @@
-/** Главный контроллер Telegram Mini App: состояние, редактор блоков, превью и публикация. */
+/** Главный контроллер Telegram Mini App: состояние, редактор блоков, надёжное автосохранение, превью и публикация. */
 
-import { api } from "./api.js";
+import { api } from "./api.js?v=2";
 import {
   BLOCK_CATALOG,
   CODE_LANGUAGES,
@@ -8,11 +8,11 @@ import {
   createDefaultBlock,
   getBlockLabel,
   renderSafePreviewHtml,
-} from "./blocks.js";
+} from "./blocks.js?v=2";
 
 const tg = window.Telegram?.WebApp;
 
-const AUTOSAVE_DELAY_MS = 1200;
+const AUTOSAVE_DELAY_MS = 1000;
 const TOAST_DURATION_MS = 2800;
 
 const state = {
@@ -24,7 +24,9 @@ const state = {
   activeArticle: null,
   activeTab: "articles",
   dirty: false,
-  saving: false,
+  editVersion: 0,
+  savedVersion: 0,
+  savePromise: null,
   lastCompiledHtml: "",
   saveTimer: null,
   toastTimer: null,
@@ -32,6 +34,7 @@ const state = {
 
 const els = {
   saveStatus: document.getElementById("save-status"),
+  btnSaveNow: document.getElementById("btn-save-now"),
   usagePill: document.getElementById("usage-pill"),
   tabs: document.getElementById("tabs"),
   views: {
@@ -100,9 +103,29 @@ function applySafeAreas() {
 
 function estimateArticleChars() {
   if (!state.activeArticle) return 0;
-  const text = JSON.stringify(state.activeArticle.blocks || []);
-  // Грубая оценка клиентского ввода до серверной компиляции
-  return text.length;
+  let total = 0;
+  for (const block of state.activeArticle.blocks || []) {
+    if (typeof block.text === "string") total += block.text.length;
+    if (typeof block.summary === "string") total += block.summary.length;
+    if (typeof block.credit === "string") total += block.credit.length;
+    if (typeof block.caption === "string") total += block.caption.length;
+    if (typeof block.code === "string") total += block.code.length;
+    if (typeof block.expression === "string") total += block.expression.length;
+    if (Array.isArray(block.items)) {
+      for (const item of block.items) {
+        if (typeof item === "string") total += item.length;
+        else if (item && typeof item.text === "string") total += item.text.length;
+      }
+    }
+    if (Array.isArray(block.rows)) {
+      for (const row of block.rows) {
+        if (Array.isArray(row)) {
+          for (const cell of row) total += String(cell ?? "").length;
+        }
+      }
+    }
+  }
+  return total;
 }
 
 function updateUsagePill(exactChars = null) {
@@ -126,6 +149,7 @@ function switchView(viewName) {
   state.activeTab = viewName;
   const isArticles = viewName === "articles";
   els.tabs.classList.toggle("hidden", isArticles);
+  els.btnSaveNow.classList.toggle("hidden", isArticles);
 
   Object.entries(els.views).forEach(([key, node]) => {
     node.classList.toggle("hidden", key !== viewName);
@@ -147,35 +171,83 @@ function switchView(viewName) {
 
 function scheduleAutosave() {
   if (!state.activeArticle) return;
+  state.editVersion += 1;
   state.dirty = true;
   setStatus("Изменено…");
   updateUsagePill();
   clearTimeout(state.saveTimer);
-  state.saveTimer = setTimeout(() => saveActiveArticle(), AUTOSAVE_DELAY_MS);
+  state.saveTimer = setTimeout(() => {
+    saveActiveArticle({ silent: true });
+  }, AUTOSAVE_DELAY_MS);
 }
 
-async function saveActiveArticle({ silent = false } = {}) {
-  if (!state.activeArticle || state.saving) return;
+/**
+ * Надёжное последовательное сохранение:
+ * - НИКОГДА не перезаписывает state.activeArticle.blocks, чтобы не отсоединять DOM-обработчики.
+ * - Дожидается текущего запроса и отправляет повторный, если пользователь успел внести правки во время PUT.
+ */
+async function saveActiveArticle({ silent = false, force = false } = {}) {
+  if (!state.activeArticle) return true;
   clearTimeout(state.saveTimer);
-  state.saving = true;
-  setStatus("Сохранение…");
+
+  if (state.savePromise) {
+    const prevOk = await state.savePromise;
+    if (!force && state.editVersion <= state.savedVersion) {
+      return prevOk;
+    }
+  }
+
+  const runSaveLoop = async () => {
+    let shouldForce = force;
+    let lastOk = true;
+
+    while (state.activeArticle && (shouldForce || state.editVersion > state.savedVersion)) {
+      const targetArticle = state.activeArticle;
+      const targetVersion = state.editVersion;
+      shouldForce = false;
+
+      setStatus("Сохранение…");
+      try {
+        const res = await api.updateArticle(targetArticle.id, {
+          title: (targetArticle.title || "").trim() || "Без названия",
+          blocks: targetArticle.blocks || [],
+          settings: targetArticle.settings || { is_rtl: false, skip_entity_detection: false },
+        });
+
+        // Обновляем ТОЛЬКО серверные метаданные, сохраняя живые ссылки на массивы и объекты блоков
+        if (state.activeArticle && state.activeArticle.id === res.article.id) {
+          state.activeArticle.updated_at = res.article.updated_at;
+          state.activeArticle.published_channel_id = res.article.published_channel_id;
+          state.activeArticle.published_message_id = res.article.published_message_id;
+          state.activeArticle.published_at = res.article.published_at;
+        }
+
+        const idx = state.articles.findIndex((a) => a.id === res.article.id);
+        if (idx >= 0) state.articles[idx] = res.article;
+
+        state.savedVersion = Math.max(state.savedVersion, targetVersion);
+        state.dirty = state.editVersion > state.savedVersion;
+        lastOk = true;
+      } catch (err) {
+        state.dirty = true;
+        setStatus("Ошибка сохранения");
+        showToast(err.message, true);
+        return false;
+      }
+    }
+
+    if (!state.dirty) {
+      setStatus("Сохранено");
+      if (!silent) showToast("Черновик сохранён");
+    }
+    return lastOk;
+  };
+
+  state.savePromise = runSaveLoop();
   try {
-    const res = await api.updateArticle(state.activeArticle.id, {
-      title: state.activeArticle.title.trim() || "Без названия",
-      blocks: state.activeArticle.blocks,
-      settings: state.activeArticle.settings,
-    });
-    state.activeArticle = res.article;
-    const idx = state.articles.findIndex((a) => a.id === res.article.id);
-    if (idx >= 0) state.articles[idx] = res.article;
-    state.dirty = false;
-    setStatus("Сохранено");
-    if (!silent) showToast("Черновик сохранён");
-  } catch (err) {
-    setStatus("Ошибка сохранения");
-    showToast(err.message, true);
+    return await state.savePromise;
   } finally {
-    state.saving = false;
+    state.savePromise = null;
   }
 }
 
@@ -183,10 +255,14 @@ async function openArticle(articleId) {
   try {
     const res = await api.getArticle(articleId);
     state.activeArticle = res.article;
+    state.activeArticle.blocks = Array.isArray(state.activeArticle.blocks) ? state.activeArticle.blocks : [];
+    state.activeArticle.settings = state.activeArticle.settings || { is_rtl: false, skip_entity_detection: false };
+    state.editVersion = 0;
+    state.savedVersion = 0;
     state.dirty = false;
     els.articleTitle.value = state.activeArticle.title;
-    els.settingRtl.checked = Boolean(state.activeArticle.settings?.is_rtl);
-    els.settingSkipEntities.checked = Boolean(state.activeArticle.settings?.skip_entity_detection);
+    els.settingRtl.checked = Boolean(state.activeArticle.settings.is_rtl);
+    els.settingSkipEntities.checked = Boolean(state.activeArticle.settings.skip_entity_detection);
     setStatus("Сохранено");
     renderBlocks();
     updateUsagePill();
@@ -321,10 +397,12 @@ function makeInput(value, placeholder, onInput, type = "text") {
   input.className = "input";
   input.value = value ?? "";
   input.placeholder = placeholder;
-  input.addEventListener("input", () => {
+  const sync = () => {
     onInput(type === "number" ? Number(input.value) : input.value);
     scheduleAutosave();
-  });
+  };
+  input.addEventListener("input", sync);
+  input.addEventListener("change", sync);
   return input;
 }
 
@@ -334,10 +412,12 @@ function makeTextarea(value, placeholder, onInput, { withToolbar = false, isCode
   ta.className = `textarea${isCode ? " code-input" : ""}`;
   ta.value = value ?? "";
   ta.placeholder = placeholder;
-  ta.addEventListener("input", () => {
+  const sync = () => {
     onInput(ta.value);
     scheduleAutosave();
-  });
+  };
+  ta.addEventListener("input", sync);
+  ta.addEventListener("change", sync);
   if (withToolbar) {
     frag.appendChild(
       buildInlineToolbar(ta, (nextVal) => {
@@ -508,7 +588,10 @@ function renderBlockBody(block, bodyEl) {
 
   if (t === "math") {
     bodyEl.append(
-      makeField("LaTeX-выражение", makeTextarea(block.expression, "\\int_0^1 x^2 dx", (v) => (block.expression = v), { isCode: true }))
+      makeField(
+        "LaTeX-выражение",
+        makeTextarea(block.expression, "\\int_0^1 x^2 dx", (v) => (block.expression = v), { isCode: true })
+      )
     );
     return;
   }
@@ -825,11 +908,17 @@ function renderPalette() {
 
 async function refreshPreview() {
   if (!state.activeArticle) return;
-  if (state.dirty) await saveActiveArticle({ silent: true });
 
   els.previewSurface.innerHTML = "";
   els.previewMetrics.innerHTML = "";
   els.previewWarnings.classList.add("hidden");
+
+  const savedOk = await saveActiveArticle({ silent: true });
+  if (!savedOk) {
+    els.previewWarnings.textContent = "Не удалось сохранить черновик перед предпросмотром.";
+    els.previewWarnings.classList.remove("hidden");
+    return;
+  }
 
   try {
     const res = await api.compileArticle(state.activeArticle.id, "channel");
@@ -972,6 +1061,7 @@ function renderMediaLibrary() {
 
 function bindEvents() {
   els.btnCreateArticle.addEventListener("click", createNewArticle);
+  els.btnSaveNow.addEventListener("click", () => saveActiveArticle({ silent: false, force: true }));
 
   els.tabs.addEventListener("click", (e) => {
     const btn = e.target.closest(".tab");
@@ -1012,7 +1102,8 @@ function bindEvents() {
 
   els.btnSendPreview.addEventListener("click", async () => {
     if (!state.activeArticle) return;
-    if (state.dirty) await saveActiveArticle({ silent: true });
+    const savedOk = await saveActiveArticle({ silent: true });
+    if (!savedOk) return;
     els.btnSendPreview.disabled = true;
     try {
       await api.sendPreview(state.activeArticle.id);
@@ -1032,7 +1123,8 @@ function bindEvents() {
       showToast("Выберите канал", true);
       return;
     }
-    if (state.dirty) await saveActiveArticle({ silent: true });
+    const savedOk = await saveActiveArticle({ silent: true });
+    if (!savedOk) return;
     els.btnPublishNew.disabled = true;
     try {
       const res = await api.publishArticle(state.activeArticle.id, {
@@ -1041,7 +1133,11 @@ function bindEvents() {
         disable_notification: els.optSilent.checked,
         protect_content: els.optProtect.checked,
       });
-      state.activeArticle = res.article;
+      state.activeArticle.published_channel_id = res.article.published_channel_id;
+      state.activeArticle.published_message_id = res.article.published_message_id;
+      state.activeArticle.published_at = res.article.published_at;
+      const idx = state.articles.findIndex((a) => a.id === res.article.id);
+      if (idx >= 0) state.articles[idx] = res.article;
       renderPublishView();
       haptic("heavy");
       showToast("Статья опубликована в канал!");
@@ -1054,11 +1150,14 @@ function bindEvents() {
 
   els.btnPublishUpdate.addEventListener("click", async () => {
     if (!state.activeArticle) return;
-    if (state.dirty) await saveActiveArticle({ silent: true });
+    const savedOk = await saveActiveArticle({ silent: true });
+    if (!savedOk) return;
     els.btnPublishUpdate.disabled = true;
     try {
       const res = await api.publishArticle(state.activeArticle.id, { mode: "update" });
-      state.activeArticle = res.article;
+      state.activeArticle.updated_at = res.article.updated_at;
+      const idx = state.articles.findIndex((a) => a.id === res.article.id);
+      if (idx >= 0) state.articles[idx] = res.article;
       renderPublishView();
       showToast("Опубликованный пост обновлён");
     } catch (err) {
@@ -1104,7 +1203,7 @@ function bindEvents() {
 
   if (tg?.BackButton) {
     tg.BackButton.onClick(async () => {
-      if (state.dirty) await saveActiveArticle({ silent: true });
+      await saveActiveArticle({ silent: true });
       state.activeArticle = null;
       renderArticlesList();
       switchView("articles");
