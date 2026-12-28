@@ -1,6 +1,6 @@
-/** Главный контроллер Telegram Mini App: темы, состояние, надёжное автосохранение, превью и публикация. */
+/** Главный контроллер Articler: темы, фуллскрин на десктопе, импорт разметки, автосохранение и публикация. */
 
-import { api } from "./api.js?v=7";
+import { api } from "./api.js?v=8";
 import {
   BLOCK_CATALOG,
   CODE_LANGUAGES,
@@ -8,18 +8,24 @@ import {
   createDefaultBlock,
   getBlockLabel,
   renderSafePreviewHtml,
-} from "./blocks.js?v=7";
+} from "./blocks.js?v=8";
 
 const tg = window.Telegram?.WebApp;
 
 const THEME_STORAGE_KEY = "article_studio_theme";
 const AUTOSAVE_DELAY_MS = 1000;
-const TOAST_DURATION_MS = 2800;
+const TOAST_DURATION_MS = 3200;
 const DESKTOP_PLATFORMS = new Set(["tdesktop", "macos", "web", "weba", "webk", "unigram"]);
 
 const state = {
   user: null,
-  limits: { max_chars: 32768, max_blocks: 500, max_media: 50, max_upload_size_mb: 20 },
+  limits: {
+    max_chars: 32768,
+    max_blocks: 500,
+    max_media: 50,
+    max_upload_size_mb: 20,
+    max_import_chars: 200000,
+  },
   articles: [],
   channels: [],
   media: [],
@@ -32,6 +38,9 @@ const state = {
   lastCompiledHtml: "",
   saveTimer: null,
   toastTimer: null,
+  importTarget: "new",
+  importFormat: "auto",
+  importMode: "append",
 };
 
 const els = {
@@ -49,6 +58,8 @@ const els = {
     media: document.getElementById("view-media"),
   },
   articlesList: document.getElementById("articles-list"),
+  btnOpenImportList: document.getElementById("btn-open-import-list"),
+  btnOpenImportEditor: document.getElementById("btn-open-import-editor"),
   btnCreateArticle: document.getElementById("btn-create-article"),
   articleTitle: document.getElementById("article-title"),
   settingRtl: document.getElementById("setting-rtl"),
@@ -74,10 +85,23 @@ const els = {
   channelsList: document.getElementById("channels-list"),
   mediaFileInput: document.getElementById("media-file-input"),
   mediaList: document.getElementById("media-list"),
+  importModal: document.getElementById("import-modal"),
+  importModalTitle: document.getElementById("import-modal-title"),
+  btnCloseImport: document.getElementById("btn-close-import"),
+  btnCancelImport: document.getElementById("btn-cancel-import"),
+  btnSubmitImport: document.getElementById("btn-submit-import"),
+  importFormatGroup: document.getElementById("import-format-group"),
+  importModeGroupWrap: document.getElementById("import-mode-group-wrap"),
+  importModeGroup: document.getElementById("import-mode-group"),
+  importTitleWrap: document.getElementById("import-title-wrap"),
+  importTitleInput: document.getElementById("import-title-input"),
+  importFileInput: document.getElementById("import-file-input"),
+  importTextarea: document.getElementById("import-textarea"),
+  importError: document.getElementById("import-error"),
   toast: document.getElementById("toast"),
 };
 
-/* --- Тема оформления (светлая / тёмная + синхронизация с Telegram) --- */
+/* --- Тема оформления (монохром светлая / тёмная + Telegram) --- */
 
 function getCurrentTheme() {
   return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
@@ -114,7 +138,6 @@ function initTheme() {
     applyTheme(next, { persist: true });
   });
 
-  // Реагируем на системную смену темы, если пользователь не зафиксировал выбор вручную
   const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
   mq?.addEventListener?.("change", (ev) => {
     try {
@@ -137,7 +160,7 @@ function initTheme() {
   });
 }
 
-/* --- Утилиты --- */
+/* --- Утилиты и фуллскрин для десктопа --- */
 
 function haptic(type = "light") {
   try {
@@ -178,7 +201,7 @@ function requestDesktopFullscreen() {
   try {
     tg.requestFullscreen();
   } catch {
-    // Клиент отклонил полноэкранный режим — остаёмся в expand()
+    // Остаёмся в expand(), если клиент отклонил полноэкранный режим
   }
 }
 
@@ -254,6 +277,110 @@ function switchView(viewName) {
     renderPublishView();
   } else if (viewName === "media") {
     renderMediaLibrary();
+  }
+}
+
+/* --- Модальное окно импорта готовой разметки --- */
+
+function syncImportSegmentedButtons(groupEl, attrName, currentValue) {
+  groupEl.querySelectorAll(".segmented__btn").forEach((btn) => {
+    const active = btn.dataset[attrName] === currentValue;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+}
+
+function openImportModal(target = "new") {
+  state.importTarget = target === "current" && state.activeArticle ? "current" : "new";
+  state.importFormat = "auto";
+  state.importMode = "append";
+
+  const isCurrent = state.importTarget === "current";
+  els.importModalTitle.textContent = isCurrent ? "Импорт в текущую статью" : "Импорт новой статьи";
+  els.importModeGroupWrap.classList.toggle("hidden", !isCurrent);
+  els.importTitleWrap.classList.toggle("hidden", isCurrent);
+  els.importTitleInput.value = "";
+  els.importTextarea.value = "";
+  els.importError.classList.add("hidden");
+  els.importError.textContent = "";
+
+  syncImportSegmentedButtons(els.importFormatGroup, "format", state.importFormat);
+  syncImportSegmentedButtons(els.importModeGroup, "mode", state.importMode);
+
+  els.importModal.classList.remove("hidden");
+  document.body.classList.add("modal-open");
+  setTimeout(() => els.importTextarea.focus(), 40);
+}
+
+function closeImportModal() {
+  els.importModal.classList.add("hidden");
+  document.body.classList.remove("modal-open");
+}
+
+function showImportError(message) {
+  els.importError.textContent = message;
+  els.importError.classList.remove("hidden");
+}
+
+async function submitImport() {
+  const rawText = els.importTextarea.value.trim();
+  if (!rawText) {
+    showImportError("Вставьте текст с разметкой или выберите файл.");
+    els.importTextarea.focus();
+    return;
+  }
+
+  els.importError.classList.add("hidden");
+  els.btnSubmitImport.disabled = true;
+
+  try {
+    if (state.importTarget === "current" && state.activeArticle) {
+      const savedOk = await saveActiveArticle({ silent: true });
+      if (!savedOk) {
+        showImportError("Не удалось сохранить текущие правки перед импортом.");
+        return;
+      }
+      const res = await api.importIntoArticle(state.activeArticle.id, {
+        text: rawText,
+        format: state.importFormat,
+        mode: state.importMode,
+      });
+      state.activeArticle = res.article;
+      state.activeArticle.blocks = Array.isArray(state.activeArticle.blocks) ? state.activeArticle.blocks : [];
+      state.editVersion = 0;
+      state.savedVersion = 0;
+      state.dirty = false;
+
+      const idx = state.articles.findIndex((a) => a.id === res.article.id);
+      if (idx >= 0) state.articles[idx] = res.article;
+
+      renderBlocks();
+      updateUsagePill();
+      setStatus("Сохранено");
+      closeImportModal();
+      switchView("editor");
+      haptic("medium");
+
+      const warnSuffix = res.warnings?.length ? ` (${res.warnings[0]})` : "";
+      showToast(`Импортировано блоков: ${res.imported_count} (${res.detected_format})${warnSuffix}`);
+    } else {
+      const res = await api.importNewArticle({
+        text: rawText,
+        format: state.importFormat,
+        title: els.importTitleInput.value.trim(),
+      });
+      state.articles.unshift(res.article);
+      closeImportModal();
+      await openArticle(res.article.id);
+      haptic("medium");
+
+      const warnSuffix = res.warnings?.length ? ` (${res.warnings[0]})` : "";
+      showToast(`Импортировано блоков: ${res.imported_count} (${res.detected_format})${warnSuffix}`);
+    }
+  } catch (err) {
+    showImportError(err.message);
+  } finally {
+    els.btnSubmitImport.disabled = false;
   }
 }
 
@@ -386,9 +513,14 @@ function renderArticlesList() {
     h.textContent = "Статей пока нет";
     const p = document.createElement("p");
     p.className = "empty-state__text";
-    p.textContent = "Создайте первый черновик с текстом, таблицами, списками и медиа.";
-    const cta = makeBtn("Создать статью", "btn btn--primary", createNewArticle);
-    empty.append(h, p, cta);
+    p.textContent = "Создайте пустой черновик или импортируйте готовый текст в Markdown или HTML.";
+    const actions = document.createElement("div");
+    actions.className = "actions-row";
+    actions.append(
+      makeBtn("Создать статью", "btn btn--primary", createNewArticle),
+      makeBtn("Импорт разметки", "btn btn--secondary", () => openImportModal("new"))
+    );
+    empty.append(h, p, actions);
     els.articlesList.appendChild(empty);
     return;
   }
@@ -1204,7 +1336,72 @@ function renderMediaLibrary() {
 
 function bindEvents() {
   els.btnCreateArticle.addEventListener("click", createNewArticle);
+  els.btnOpenImportList.addEventListener("click", () => openImportModal("new"));
+  els.btnOpenImportEditor.addEventListener("click", () => openImportModal("current"));
   els.btnSaveNow.addEventListener("click", () => saveActiveArticle({ silent: false, force: true }));
+
+  els.btnCloseImport.addEventListener("click", closeImportModal);
+  els.btnCancelImport.addEventListener("click", closeImportModal);
+  els.btnSubmitImport.addEventListener("click", submitImport);
+
+  els.importModal.addEventListener("click", (e) => {
+    if (e.target.dataset?.closeModal === "true") {
+      closeImportModal();
+    }
+  });
+
+  els.importFormatGroup.addEventListener("click", (e) => {
+    const btn = e.target.closest(".segmented__btn");
+    if (!btn) return;
+    state.importFormat = btn.dataset.format;
+    syncImportSegmentedButtons(els.importFormatGroup, "format", state.importFormat);
+  });
+
+  els.importModeGroup.addEventListener("click", (e) => {
+    const btn = e.target.closest(".segmented__btn");
+    if (!btn) return;
+    state.importMode = btn.dataset.mode;
+    syncImportSegmentedButtons(els.importModeGroup, "mode", state.importMode);
+  });
+
+  els.importFileInput.addEventListener("change", async () => {
+    const file = els.importFileInput.files?.[0];
+    if (!file) return;
+    try {
+      const content = await file.text();
+      els.importTextarea.value = content;
+      const lowerName = file.name.toLowerCase();
+      if (lowerName.endsWith(".html") || lowerName.endsWith(".htm")) {
+        state.importFormat = "html";
+      } else if (lowerName.endsWith(".md") || lowerName.endsWith(".markdown")) {
+        state.importFormat = "markdown";
+      } else {
+        state.importFormat = "auto";
+      }
+      syncImportSegmentedButtons(els.importFormatGroup, "format", state.importFormat);
+      if (state.importTarget === "new" && !els.importTitleInput.value.trim()) {
+        els.importTitleInput.value = file.name.replace(/\.(md|markdown|txt|html|htm)$/i, "");
+      }
+      els.importError.classList.add("hidden");
+    } catch {
+      showImportError("Не удалось прочитать выбранный файл.");
+    } finally {
+      els.importFileInput.value = "";
+    }
+  });
+
+  els.importTextarea.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      submitImport();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !els.importModal.classList.contains("hidden")) {
+      closeImportModal();
+    }
+  });
 
   els.tabs.addEventListener("click", (e) => {
     const btn = e.target.closest(".studio-nav__item");
@@ -1346,6 +1543,10 @@ function bindEvents() {
 
   if (tg?.BackButton) {
     tg.BackButton.onClick(async () => {
+      if (!els.importModal.classList.contains("hidden")) {
+        closeImportModal();
+        return;
+      }
       await saveActiveArticle({ silent: true });
       state.activeArticle = null;
       renderArticlesList();
@@ -1365,7 +1566,6 @@ async function bootstrap() {
     tg.onEvent?.("contentSafeAreaChanged", applySafeAreas);
     tg.onEvent?.("fullscreenChanged", applySafeAreas);
     tg.onEvent?.("fullscreenFailed", () => {
-      // На старых или ограниченных клиентах просто остаёмся в развёрнутом окне
       tg.expand?.();
       applySafeAreas();
     });

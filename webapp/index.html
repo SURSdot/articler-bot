@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Articler — редактор статей Telegram</title>
-    <link rel="icon" type="image/svg+xml" href="Articler_Logo.svg?v=7" />
+    <link rel="icon" type="image/svg+xml" href="Articler_Logo.svg?v=8" />
     <script>
       (function () {
         try {
@@ -23,11 +23,8 @@
     <!-- Akrobat оставлен только для текстовой части логотипа (.brand-name) -->
     <link rel="preconnect" href="https://fonts.cdnfonts.com" crossorigin />
     <link href="https://fonts.cdnfonts.com/css/akrobat" rel="stylesheet" />
-    <!-- Если используете Adobe Fonts для Articulat CF, вставьте ссылку сюда:
-    <link rel="stylesheet" href="https://use.typekit.net/ВАШ_KIT_ID.css" />
-    -->
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="styles.css?v=7" />
+    <link rel="stylesheet" href="styles.css?v=8" />
   </head>
   <body>
     <div id="app" class="studio">
@@ -35,7 +32,7 @@
         <div class="studio-header__inner">
           <div class="studio-header__brand">
             <img
-              src="Articler_Logo.svg?v=7"
+              src="Articler_Logo.svg?v=8"
               alt="Articler"
               class="brand-logo"
               width="24"
@@ -89,7 +86,10 @@
                 <h1 class="page-title">Статьи</h1>
                 <p class="page-lead">Черновики и опубликованные посты для каналов Telegram.</p>
               </div>
-              <button id="btn-create-article" class="btn btn--primary" type="button">Новая статья</button>
+              <div class="head-actions">
+                <button id="btn-open-import-list" class="btn btn--secondary" type="button">Импорт</button>
+                <button id="btn-create-article" class="btn btn--primary" type="button">Новая статья</button>
+              </div>
             </div>
             <div id="articles-list" class="articles-table"></div>
           </main>
@@ -123,6 +123,11 @@
 
               <aside class="palette-panel" aria-label="Палитра блоков">
                 <div class="palette-panel__sticky">
+                  <div class="palette-import-box">
+                    <button id="btn-open-import-editor" class="btn btn--secondary palette-import-btn" type="button">
+                      Импорт разметки
+                    </button>
+                  </div>
                   <h2 class="section-heading">Добавить блок</h2>
                   <p class="section-hint">Вставляется в конец статьи. Порядок меняется стрелками.</p>
                   <div id="block-palette" class="palette-grid"></div>
@@ -232,9 +237,78 @@
         </div>
       </div>
 
+      <!-- Модальное окно импорта готовой разметки (Markdown / HTML / Rich HTML) -->
+      <div
+        id="import-modal"
+        class="modal hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="import-modal-title"
+      >
+        <div class="modal__backdrop" data-close-modal="true"></div>
+        <div class="modal__panel">
+          <div class="modal__head">
+            <div>
+              <h2 id="import-modal-title" class="modal__title">Импорт разметки</h2>
+              <p class="modal__subtitle">Вставьте Markdown или HTML — текст сразу станет набором редактируемых блоков.</p>
+            </div>
+            <button id="btn-close-import" class="icon-btn" type="button" aria-label="Закрыть окно импорта">✕</button>
+          </div>
+
+          <div class="modal__controls">
+            <div class="field-group">
+              <span class="field__label">Формат</span>
+              <div id="import-format-group" class="segmented" role="radiogroup" aria-label="Формат разметки">
+                <button class="segmented__btn active" data-format="auto" type="button" aria-pressed="true">Авто</button>
+                <button class="segmented__btn" data-format="markdown" type="button" aria-pressed="false">Markdown</button>
+                <button class="segmented__btn" data-format="html" type="button" aria-pressed="false">HTML</button>
+              </div>
+            </div>
+
+            <div id="import-mode-group-wrap" class="field-group hidden">
+              <span class="field__label">Куда вставить</span>
+              <div id="import-mode-group" class="segmented" role="radiogroup" aria-label="Режим вставки">
+                <button class="segmented__btn active" data-mode="append" type="button" aria-pressed="true">В конец</button>
+                <button class="segmented__btn" data-mode="replace" type="button" aria-pressed="false">Заменить</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="import-title-wrap" class="field-group">
+            <label class="field__label" for="import-title-input">Название черновика (если оставить пустым — возьмём из первого заголовка)</label>
+            <input id="import-title-input" class="input" type="text" maxlength="160" placeholder="Определится автоматически" />
+          </div>
+
+          <div class="field-group">
+            <div class="section-bar">
+              <label class="field__label" for="import-textarea" style="margin-bottom:0;">Текст с разметкой</label>
+              <label class="btn btn--ghost btn--sm upload-trigger">
+                Выбрать файл
+                <input id="import-file-input" type="file" hidden accept=".md,.markdown,.txt,.html,.htm,text/markdown,text/html,text/plain" />
+              </label>
+            </div>
+            <textarea
+              id="import-textarea"
+              class="textarea textarea--code import-textarea"
+              placeholder="# Заголовок статьи&#10;&#10;Абзац с **жирным**, *курсивом*, [ссылкой](https://example.com) и `кодом`.&#10;&#10;- [x] Чек-лист&#10;- [ ] Второй пункт"
+            ></textarea>
+            <p class="import-hint">
+              Поддерживаются заголовки, списки, чек-листы, цитаты, код, формулы, таблицы, изображения, спойлеры <code>:::details</code> и Telegram Rich HTML.
+            </p>
+          </div>
+
+          <div id="import-error" class="notice notice--warn hidden" role="alert"></div>
+
+          <div class="modal__foot">
+            <button id="btn-cancel-import" class="btn btn--secondary" type="button">Отмена</button>
+            <button id="btn-submit-import" class="btn btn--primary" type="button">Импортировать</button>
+          </div>
+        </div>
+      </div>
+
       <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
     </div>
 
-    <script type="module" src="app.js?v=7"></script>
+    <script type="module" src="app.js?v=8"></script>
   </body>
 </html>

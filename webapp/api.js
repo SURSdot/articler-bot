@@ -34,6 +34,9 @@ export const api = {
   getMe: () => request("/api/me"),
   listArticles: (limit = 50, offset = 0) => request(`/api/articles?limit=${limit}&offset=${offset}`),
   createArticle: (data) => request("/api/articles", { method: "POST", body: JSON.stringify(data) }),
+  importNewArticle: (data) => request("/api/articles/import", { method: "POST", body: JSON.stringify(data) }),
+  importIntoArticle: (id, data) =>
+    request(`/api/articles/${encodeURIComponent(id)}/import`, { method: "POST", body: JSON.stringify(data) }),
   getArticle: (id) => request(`/api/articles/${encodeURIComponent(id)}`),
   updateArticle: (id, data) =>
     request(`/api/articles/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(data) }),

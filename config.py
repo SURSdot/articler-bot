@@ -19,6 +19,7 @@ MEDIA_ID_MAX_LEN: Final[int] = 64
 MAX_BUTTONS_PER_ROW: Final[int] = 8
 MAX_TABLE_ROWS: Final[int] = 50
 MAX_TABLE_COLS: Final[int] = 20
+MAX_IMPORT_RAW_CHARS: Final[int] = 200_000
 
 # Разрешённые схемы и атрибуты
 ALLOWED_URL_SCHEMES: Final[frozenset[str]] = frozenset({"https", "http", "mailto", "tel", "tg"})

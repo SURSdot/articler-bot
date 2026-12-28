@@ -1,7 +1,8 @@
-"""FastAPI REST API, Supabase Storage/Postgres, проверка X-Proxy-Secret и раздача Mini App."""
+"""FastAPI REST API, импорт разметки, Supabase Storage/Postgres, X-Proxy-Secret и раздача Mini App."""
 
 import hmac
 import logging
+import mimetypes
 import re
 import uuid
 from typing import Any
@@ -20,6 +21,7 @@ from config import (
     HEADER_INIT_DATA,
     HEADER_PROXY_SECRET,
     HEADER_WEBHOOK_SECRET,
+    MAX_IMPORT_RAW_CHARS,
     MIME_EXTENSION_MAP,
     PUBLIC_HEALTH_PATH,
     RICH_MESSAGE_MAX_BLOCKS,
@@ -30,9 +32,14 @@ from config import (
 )
 from database import Database
 from exceptions import AppError, AuthenticationError, ValidationError
+from importer import parse_markup_to_blocks
 from security import TelegramUser, create_media_access_token, validate_init_data, verify_media_access_token
 from storage import MediaStorage
 from telegram_publisher import TelegramPublisher
+
+# Корректные MIME-типы шрифтов для Linux-контейнера HF Spaces
+mimetypes.add_type("font/otf", ".otf")
+mimetypes.add_type("font/woff2", ".woff2")
 
 logger = logging.getLogger(__name__)
 SAFE_FILENAME_PATTERN = re.compile(r"[^A-Za-z0-9._-]+")
@@ -53,6 +60,18 @@ class ArticleUpdatePayload(BaseModel):
     title: str = Field(..., min_length=1, max_length=160)
     blocks: list[dict[str, Any]] = Field(default_factory=list)
     settings: ArticleSettingsPayload = Field(default_factory=ArticleSettingsPayload)
+
+
+class ArticleImportNewPayload(BaseModel):
+    text: str = Field(..., min_length=1, max_length=MAX_IMPORT_RAW_CHARS)
+    format: str = Field(default="auto", pattern="^(auto|markdown|html)$")
+    title: str = Field(default="", max_length=160)
+
+
+class ArticleImportIntoPayload(BaseModel):
+    text: str = Field(..., min_length=1, max_length=MAX_IMPORT_RAW_CHARS)
+    format: str = Field(default="auto", pattern="^(auto|markdown|html)$")
+    mode: str = Field(default="append", pattern="^(append|replace)$")
 
 
 class PublishPayload(BaseModel):
@@ -86,11 +105,7 @@ def create_api_app(
     lifespan: Any = None,
 ) -> FastAPI:
     """Собирает FastAPI-приложение с API и статикой Mini App на одном origin."""
-    import mimetypes
-
-    mimetypes.add_type("font/woff2", ".woff2")
-
-    app = FastAPI(title="Telegram Native Article Studio", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="Articler API", version="1.1.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def proxy_auth_middleware(request: Request, call_next: Any) -> Any:
@@ -212,10 +227,11 @@ def create_api_app(
                 "max_blocks": RICH_MESSAGE_MAX_BLOCKS,
                 "max_media": RICH_MESSAGE_MAX_MEDIA,
                 "max_upload_size_mb": settings.max_upload_size_mb,
+                "max_import_chars": MAX_IMPORT_RAW_CHARS,
             },
         }
 
-    # --- Статьи ---
+    # --- Статьи и импорт разметки ---
 
     @app.get("/api/articles")
     async def list_articles(
@@ -240,6 +256,27 @@ def create_api_app(
         )
         return {"ok": True, "article": article}
 
+    @app.post("/api/articles/import")
+    async def import_new_article(
+        payload: ArticleImportNewPayload,
+        user: TelegramUser = Depends(current_user),
+    ) -> dict[str, Any]:
+        result = parse_markup_to_blocks(payload.text, fmt=payload.format)
+        final_title = payload.title.strip() or result.suggested_title
+        article = await db.create_article(
+            user_id=user.id,
+            title=final_title,
+            blocks=result.blocks,
+            settings={"is_rtl": False, "skip_entity_detection": False},
+        )
+        return {
+            "ok": True,
+            "article": article,
+            "detected_format": result.detected_format,
+            "imported_count": len(result.blocks),
+            "warnings": result.warnings,
+        }
+
     @app.get("/api/articles/{article_id}")
     async def get_article(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         article = await db.get_article(article_id, user.id)
@@ -259,6 +296,31 @@ def create_api_app(
             settings=payload.settings.model_dump(),
         )
         return {"ok": True, "article": article}
+
+    @app.post("/api/articles/{article_id}/import")
+    async def import_into_article(
+        article_id: str,
+        payload: ArticleImportIntoPayload,
+        user: TelegramUser = Depends(current_user),
+    ) -> dict[str, Any]:
+        article = await db.get_article(article_id, user.id)
+        result = parse_markup_to_blocks(payload.text, fmt=payload.format)
+        existing_blocks = article.get("blocks", [])
+        merged_blocks = result.blocks if payload.mode == "replace" else [*existing_blocks, *result.blocks]
+        updated = await db.update_article(
+            article_id=article_id,
+            user_id=user.id,
+            title=article["title"],
+            blocks=merged_blocks,
+            settings=article.get("settings", {}),
+        )
+        return {
+            "ok": True,
+            "article": updated,
+            "detected_format": result.detected_format,
+            "imported_count": len(result.blocks),
+            "warnings": result.warnings,
+        }
 
     @app.delete("/api/articles/{article_id}")
     async def delete_article(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
