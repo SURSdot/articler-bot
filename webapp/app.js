@@ -1,6 +1,6 @@
 /** Главный контроллер Telegram Mini App: темы, состояние, надёжное автосохранение, превью и публикация. */
 
-import { api } from "./api.js?v=3";
+import { api } from "./api.js?v=4";
 import {
   BLOCK_CATALOG,
   CODE_LANGUAGES,
@@ -8,7 +8,7 @@ import {
   createDefaultBlock,
   getBlockLabel,
   renderSafePreviewHtml,
-} from "./blocks.js?v=3";
+} from "./blocks.js?v=4";
 
 const tg = window.Telegram?.WebApp;
 
@@ -96,7 +96,7 @@ function applyTheme(theme, { persist = false } = {}) {
     }
   }
 
-  const canvasColor = normalized === "dark" ? "#101113" : "#F9F9F7";
+  const canvasColor = normalized === "dark" ? "#000000" : "#F7F7F7";
   try {
     tg?.setHeaderColor?.(canvasColor);
     tg?.setBackgroundColor?.(canvasColor);
