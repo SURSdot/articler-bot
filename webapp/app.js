@@ -1,6 +1,6 @@
-/** Главный контроллер Articler: темы, фуллскрин на десктопе, импорт разметки, автосохранение и публикация. */
+/** Главный контроллер Articler: темы, фуллскрин на десктопе, импорт разметки, индивидуальные счётчики, автосохранение и публикация. */
 
-import { api } from "./api.js?v=8";
+import { api } from "./api.js?v=9";
 import {
   BLOCK_CATALOG,
   CODE_LANGUAGES,
@@ -8,7 +8,7 @@ import {
   createDefaultBlock,
   getBlockLabel,
   renderSafePreviewHtml,
-} from "./blocks.js?v=8";
+} from "./blocks.js?v=9";
 
 const tg = window.Telegram?.WebApp;
 
@@ -47,6 +47,7 @@ const els = {
   saveStatus: document.getElementById("save-status"),
   btnSaveNow: document.getElementById("btn-save-now"),
   usagePill: document.getElementById("usage-pill"),
+  usageRail: document.getElementById("usage-rail"),
   usageBarFill: document.getElementById("usage-bar-fill"),
   themeToggle: document.getElementById("theme-toggle"),
   tabs: document.getElementById("tabs"),
@@ -205,10 +206,10 @@ function requestDesktopFullscreen() {
   }
 }
 
-function estimateArticleChars() {
-  if (!state.activeArticle) return 0;
+function countArticleChars(article) {
+  if (!article) return 0;
   let total = 0;
-  for (const block of state.activeArticle.blocks || []) {
+  for (const block of article.blocks || []) {
     if (typeof block.text === "string") total += block.text.length;
     if (typeof block.summary === "string") total += block.summary.length;
     if (typeof block.credit === "string") total += block.credit.length;
@@ -233,7 +234,12 @@ function estimateArticleChars() {
 }
 
 function updateUsagePill(exactChars = null) {
-  const value = exactChars !== null ? exactChars : estimateArticleChars();
+  if (!state.activeArticle) {
+    els.usageBarFill.style.width = "0%";
+    els.usageBarFill.classList.remove("warn", "danger");
+    return;
+  }
+  const value = exactChars !== null ? exactChars : countArticleChars(state.activeArticle);
   const max = state.limits.max_chars;
   const pct = Math.min(100, Math.round((value / max) * 1000) / 10);
   const isWarn = value > max * 0.8 && value <= max;
@@ -257,8 +263,13 @@ function syncBackButton() {
 function switchView(viewName) {
   state.activeTab = viewName;
   const isArticles = viewName === "articles";
+
+  // Счётчик, полоса лимита, статус и кнопка «Сохранить» показываются только внутри открытой статьи
   els.tabs.classList.toggle("hidden", isArticles);
   els.btnSaveNow.classList.toggle("hidden", isArticles);
+  els.usagePill.classList.toggle("hidden", isArticles);
+  els.usageRail.classList.toggle("hidden", isArticles);
+  els.saveStatus.classList.toggle("hidden", isArticles);
 
   Object.entries(els.views).forEach(([key, node]) => {
     node.classList.toggle("hidden", key !== viewName);
@@ -544,8 +555,12 @@ function renderArticlesList() {
     status.className = `article-row__status${article.published_message_id ? " article-row__status--published" : ""}`;
     status.textContent = article.published_message_id ? "Опубликовано" : "Черновик";
 
-    const count = document.createElement("span");
-    count.textContent = `Блоков: ${(article.blocks || []).length}`;
+    const blocksCount = document.createElement("span");
+    blocksCount.textContent = `Блоков: ${(article.blocks || []).length}`;
+
+    const charCount = document.createElement("span");
+    const chars = countArticleChars(article);
+    charCount.textContent = `Символов: ${chars.toLocaleString("ru-RU")} / ${state.limits.max_chars.toLocaleString("ru-RU")}`;
 
     const date = document.createElement("span");
     date.textContent = new Date(article.updated_at).toLocaleString("ru-RU", {
@@ -556,7 +571,7 @@ function renderArticlesList() {
       minute: "2-digit",
     });
 
-    meta.append(status, count, date);
+    meta.append(status, blocksCount, charCount, date);
     content.append(title, meta);
 
     const actions = document.createElement("div");
@@ -1549,6 +1564,7 @@ function bindEvents() {
       }
       await saveActiveArticle({ silent: true });
       state.activeArticle = null;
+      updateUsagePill();
       renderArticlesList();
       switchView("articles");
     });
@@ -1588,9 +1604,10 @@ async function bootstrap() {
     state.channels = channelsRes.items;
     state.media = mediaRes.items;
     renderArticlesList();
-    updateUsagePill(0);
+    updateUsagePill();
     switchView("articles");
   } catch (err) {
+    els.saveStatus.classList.remove("hidden");
     setStatus("Нет доступа");
     showToast(err.message, true);
     els.articlesList.innerHTML = "";
