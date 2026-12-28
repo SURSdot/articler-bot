@@ -1,6 +1,6 @@
-/** Главный контроллер Telegram Mini App: состояние, редактор блоков, надёжное автосохранение, превью и публикация. */
+/** Главный контроллер Telegram Mini App: темы, состояние, надёжное автосохранение, превью и публикация. */
 
-import { api } from "./api.js?v=2";
+import { api } from "./api.js?v=3";
 import {
   BLOCK_CATALOG,
   CODE_LANGUAGES,
@@ -8,10 +8,11 @@ import {
   createDefaultBlock,
   getBlockLabel,
   renderSafePreviewHtml,
-} from "./blocks.js?v=2";
+} from "./blocks.js?v=3";
 
 const tg = window.Telegram?.WebApp;
 
+const THEME_STORAGE_KEY = "article_studio_theme";
 const AUTOSAVE_DELAY_MS = 1000;
 const TOAST_DURATION_MS = 2800;
 
@@ -36,6 +37,8 @@ const els = {
   saveStatus: document.getElementById("save-status"),
   btnSaveNow: document.getElementById("btn-save-now"),
   usagePill: document.getElementById("usage-pill"),
+  usageBarFill: document.getElementById("usage-bar-fill"),
+  themeToggle: document.getElementById("theme-toggle"),
   tabs: document.getElementById("tabs"),
   views: {
     articles: document.getElementById("view-articles"),
@@ -72,6 +75,68 @@ const els = {
   mediaList: document.getElementById("media-list"),
   toast: document.getElementById("toast"),
 };
+
+/* --- Тема оформления (светлая / тёмная + синхронизация с Telegram) --- */
+
+function getCurrentTheme() {
+  return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+}
+
+function applyTheme(theme, { persist = false } = {}) {
+  const normalized = theme === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", normalized);
+  els.themeToggle.textContent = normalized === "dark" ? "Светлая" : "Тёмная";
+  els.themeToggle.setAttribute("aria-pressed", String(normalized === "dark"));
+
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, normalized);
+    } catch {
+      // ignore storage restrictions
+    }
+  }
+
+  const canvasColor = normalized === "dark" ? "#101113" : "#F9F9F7";
+  try {
+    tg?.setHeaderColor?.(canvasColor);
+    tg?.setBackgroundColor?.(canvasColor);
+  } catch {
+    // ignore on older Telegram clients
+  }
+}
+
+function initTheme() {
+  applyTheme(getCurrentTheme(), { persist: false });
+
+  els.themeToggle.addEventListener("click", () => {
+    const next = getCurrentTheme() === "dark" ? "light" : "dark";
+    applyTheme(next, { persist: true });
+  });
+
+  // Реагируем на системную смену темы, если пользователь не зафиксировал выбор вручную
+  const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
+  mq?.addEventListener?.("change", (ev) => {
+    try {
+      if (!localStorage.getItem(THEME_STORAGE_KEY)) {
+        applyTheme(ev.matches ? "dark" : "light", { persist: false });
+      }
+    } catch {
+      applyTheme(ev.matches ? "dark" : "light", { persist: false });
+    }
+  });
+
+  tg?.onEvent?.("themeChanged", () => {
+    try {
+      if (!localStorage.getItem(THEME_STORAGE_KEY) && tg?.colorScheme) {
+        applyTheme(tg.colorScheme, { persist: false });
+      }
+    } catch {
+      // ignore
+    }
+  });
+}
+
+/* --- Утилиты --- */
 
 function haptic(type = "light") {
   try {
@@ -131,18 +196,23 @@ function estimateArticleChars() {
 function updateUsagePill(exactChars = null) {
   const value = exactChars !== null ? exactChars : estimateArticleChars();
   const max = state.limits.max_chars;
+  const pct = Math.min(100, Math.round((value / max) * 1000) / 10);
+  const isWarn = value > max * 0.8 && value <= max;
+  const isDanger = value > max;
+
   els.usagePill.textContent = `${value.toLocaleString("ru-RU")} / ${max.toLocaleString("ru-RU")}`;
-  els.usagePill.classList.toggle("warn", value > max * 0.8 && value <= max);
-  els.usagePill.classList.toggle("danger", value > max);
+  els.usagePill.classList.toggle("warn", isWarn);
+  els.usagePill.classList.toggle("danger", isDanger);
+
+  els.usageBarFill.style.width = `${pct}%`;
+  els.usageBarFill.classList.toggle("warn", isWarn);
+  els.usageBarFill.classList.toggle("danger", isDanger);
 }
 
 function syncBackButton() {
   if (!tg?.BackButton) return;
-  if (state.activeArticle) {
-    tg.BackButton.show();
-  } else {
-    tg.BackButton.hide();
-  }
+  if (state.activeArticle) tg.BackButton.show();
+  else tg.BackButton.hide();
 }
 
 function switchView(viewName) {
@@ -155,8 +225,10 @@ function switchView(viewName) {
     node.classList.toggle("hidden", key !== viewName);
   });
 
-  els.tabs.querySelectorAll(".tab").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.tab === viewName);
+  els.tabs.querySelectorAll(".studio-nav__item").forEach((btn) => {
+    const isActive = btn.dataset.tab === viewName;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-selected", String(isActive));
   });
 
   syncBackButton();
@@ -169,11 +241,13 @@ function switchView(viewName) {
   }
 }
 
+/* --- Автосохранение (очередь без потери ссылок на блоки) --- */
+
 function scheduleAutosave() {
   if (!state.activeArticle) return;
   state.editVersion += 1;
   state.dirty = true;
-  setStatus("Изменено…");
+  setStatus("Есть изменения");
   updateUsagePill();
   clearTimeout(state.saveTimer);
   state.saveTimer = setTimeout(() => {
@@ -181,11 +255,6 @@ function scheduleAutosave() {
   }, AUTOSAVE_DELAY_MS);
 }
 
-/**
- * Надёжное последовательное сохранение:
- * - НИКОГДА не перезаписывает state.activeArticle.blocks, чтобы не отсоединять DOM-обработчики.
- * - Дожидается текущего запроса и отправляет повторный, если пользователь успел внести правки во время PUT.
- */
 async function saveActiveArticle({ silent = false, force = false } = {}) {
   if (!state.activeArticle) return true;
   clearTimeout(state.saveTimer);
@@ -206,7 +275,7 @@ async function saveActiveArticle({ silent = false, force = false } = {}) {
       const targetVersion = state.editVersion;
       shouldForce = false;
 
-      setStatus("Сохранение…");
+      setStatus("Сохранение");
       try {
         const res = await api.updateArticle(targetArticle.id, {
           title: (targetArticle.title || "").trim() || "Без названия",
@@ -214,7 +283,6 @@ async function saveActiveArticle({ silent = false, force = false } = {}) {
           settings: targetArticle.settings || { is_rtl: false, skip_entity_detection: false },
         });
 
-        // Обновляем ТОЛЬКО серверные метаданные, сохраняя живые ссылки на массивы и объекты блоков
         if (state.activeArticle && state.activeArticle.id === res.article.id) {
           state.activeArticle.updated_at = res.article.updated_at;
           state.activeArticle.published_channel_id = res.article.published_channel_id;
@@ -230,7 +298,7 @@ async function saveActiveArticle({ silent = false, force = false } = {}) {
         lastOk = true;
       } catch (err) {
         state.dirty = true;
-        setStatus("Ошибка сохранения");
+        setStatus("Не сохранено");
         showToast(err.message, true);
         return false;
       }
@@ -238,7 +306,7 @@ async function saveActiveArticle({ silent = false, force = false } = {}) {
 
     if (!state.dirty) {
       setStatus("Сохранено");
-      if (!silent) showToast("Черновик сохранён");
+      if (!silent) showToast("Сохранено");
     }
     return lastOk;
   };
@@ -250,6 +318,8 @@ async function saveActiveArticle({ silent = false, force = false } = {}) {
     state.savePromise = null;
   }
 }
+
+/* --- CRUD статей --- */
 
 async function openArticle(articleId) {
   try {
@@ -279,7 +349,7 @@ async function createNewArticle() {
       title: "Новая статья",
       blocks: [
         { type: "heading", level: 1, text: "Заголовок статьи", anchor: "" },
-        { type: "paragraph", text: "Начните писать текст здесь. Используйте панель ниже для добавления блоков." },
+        { type: "paragraph", text: "Начните писать текст здесь. Новые блоки добавляются из палитры." },
       ],
       settings: { is_rtl: false, skip_entity_detection: false },
     });
@@ -294,58 +364,86 @@ function renderArticlesList() {
   els.articlesList.innerHTML = "";
   if (!state.articles.length) {
     const empty = document.createElement("div");
-    empty.className = "card hint";
-    empty.textContent = "У вас пока нет статей. Нажмите «+ Новая», чтобы создать первый нативный пост.";
+    empty.className = "empty-state";
+    const h = document.createElement("h2");
+    h.className = "empty-state__title";
+    h.textContent = "Статей пока нет";
+    const p = document.createElement("p");
+    p.className = "empty-state__text";
+    p.textContent = "Создайте первый черновик с текстом, таблицами, списками и медиа.";
+    const cta = makeBtn("Создать статью", "btn btn--primary", createNewArticle);
+    empty.append(h, p, cta);
     els.articlesList.appendChild(empty);
     return;
   }
 
   for (const article of state.articles) {
-    const card = document.createElement("div");
-    card.className = "article-card";
+    const row = document.createElement("article");
+    row.className = "article-row";
+
+    const content = document.createElement("div");
+    content.className = "article-row__content";
+    content.addEventListener("click", () => openArticle(article.id));
 
     const title = document.createElement("div");
-    title.className = "article-card-title";
+    title.className = "article-row__title";
     title.textContent = article.title;
-    title.addEventListener("click", () => openArticle(article.id));
 
     const meta = document.createElement("div");
-    meta.className = "article-card-meta";
-    const dt = new Date(article.updated_at).toLocaleString("ru-RU");
-    const status = article.published_message_id ? " · Опубликована" : " · Черновик";
-    meta.textContent = `${(article.blocks || []).length} блоков · ${dt}${status}`;
+    meta.className = "article-row__meta";
+
+    const status = document.createElement("span");
+    status.className = `article-row__status${article.published_message_id ? " article-row__status--published" : ""}`;
+    status.textContent = article.published_message_id ? "Опубликовано" : "Черновик";
+
+    const count = document.createElement("span");
+    count.textContent = `Блоков: ${(article.blocks || []).length}`;
+
+    const date = document.createElement("span");
+    date.textContent = new Date(article.updated_at).toLocaleString("ru-RU", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+
+    meta.append(status, count, date);
+    content.append(title, meta);
 
     const actions = document.createElement("div");
-    actions.className = "article-card-actions";
+    actions.className = "article-row__actions";
+    actions.append(
+      makeBtn("Открыть", "btn btn--secondary btn--sm", () => openArticle(article.id)),
+      makeBtn("Дублировать", "btn btn--ghost btn--sm", async () => {
+        try {
+          const res = await api.duplicateArticle(article.id);
+          state.articles.unshift(res.article);
+          renderArticlesList();
+          showToast("Статья дублирована");
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      }),
+      makeBtn("Удалить", "btn btn--danger btn--sm", async () => {
+        if (!confirm(`Удалить «${article.title}»?`)) return;
+        try {
+          await api.deleteArticle(article.id);
+          state.articles = state.articles.filter((a) => a.id !== article.id);
+          renderArticlesList();
+          showToast("Удалено");
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      })
+    );
 
-    const btnOpen = makeBtn("Открыть", "btn btn-primary btn-sm", () => openArticle(article.id));
-    const btnDup = makeBtn("Копировать", "btn btn-secondary btn-sm", async () => {
-      try {
-        const res = await api.duplicateArticle(article.id);
-        state.articles.unshift(res.article);
-        renderArticlesList();
-        showToast("Создана копия");
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
-    const btnDel = makeBtn("Удалить", "btn btn-danger btn-sm", async () => {
-      if (!confirm(`Удалить «${article.title}»?`)) return;
-      try {
-        await api.deleteArticle(article.id);
-        state.articles = state.articles.filter((a) => a.id !== article.id);
-        renderArticlesList();
-        showToast("Статья удалена");
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
-
-    actions.append(btnOpen, btnDup, btnDel);
-    card.append(title, meta, actions);
-    els.articlesList.appendChild(card);
+    row.append(content, actions);
+    els.articlesList.appendChild(row);
   }
 }
+
+/* --- Фабрики контролов --- */
 
 function makeBtn(label, className, onClick) {
   const btn = document.createElement("button");
@@ -385,7 +483,7 @@ function buildInlineToolbar(inputEl, onChange) {
 function makeField(labelText, inputEl) {
   const wrap = document.createElement("div");
   const label = document.createElement("label");
-  label.className = "field-label";
+  label.className = "field__label";
   label.textContent = labelText;
   wrap.append(label, inputEl);
   return wrap;
@@ -409,7 +507,7 @@ function makeInput(value, placeholder, onInput, type = "text") {
 function makeTextarea(value, placeholder, onInput, { withToolbar = false, isCode = false } = {}) {
   const frag = document.createDocumentFragment();
   const ta = document.createElement("textarea");
-  ta.className = `textarea${isCode ? " code-input" : ""}`;
+  ta.className = `textarea${isCode ? " textarea--code" : ""}`;
   ta.value = value ?? "";
   ta.placeholder = placeholder;
   const sync = () => {
@@ -449,12 +547,14 @@ function makeSelect(options, current, onChange) {
 
 function makeMediaPicker(kindFilter, currentId, onPick) {
   const filtered = state.media.filter((m) => kindFilter === "any" || m.media_kind === kindFilter);
-  const options = [{ value: "", label: "— из медиатеки (не выбрано) —" }];
+  const options = [{ value: "", label: "Не выбрано" }];
   for (const item of filtered) {
-    options.push({ value: item.id, label: `[${item.media_kind}] ${item.title}` });
+    options.push({ value: item.id, label: `${item.title} (${item.media_kind})` });
   }
   return makeSelect(options, currentId || "", onPick);
 }
+
+/* --- Рендер редактора блоков --- */
 
 function renderBlockBody(block, bodyEl) {
   const t = block.type;
@@ -471,28 +571,28 @@ function renderBlockBody(block, bodyEl) {
           (v) => (block.level = Number(v))
         )
       ),
-      makeField("Якорь (необяз.)", makeInput(block.anchor, "intro", (v) => (block.anchor = v)))
+      makeField("Якорь", makeInput(block.anchor, "intro", (v) => (block.anchor = v)))
     );
     bodyEl.append(row, makeInput(block.text, "Текст заголовка", (v) => (block.text = v)));
     return;
   }
 
   if (t === "paragraph") {
-    bodyEl.append(makeTextarea(block.text, "Текст абзаца…", (v) => (block.text = v), { withToolbar: true }));
+    bodyEl.append(makeTextarea(block.text, "Текст абзаца", (v) => (block.text = v), { withToolbar: true }));
     return;
   }
 
   if (t === "blockquote" || t === "expandable_blockquote" || t === "pullquote") {
     bodyEl.append(
-      makeTextarea(block.text, "Текст цитаты…", (v) => (block.text = v), { withToolbar: true }),
-      makeField("Автор / источник", makeInput(block.credit, "Необязательно", (v) => (block.credit = v)))
+      makeTextarea(block.text, "Текст цитаты", (v) => (block.text = v), { withToolbar: true }),
+      makeField("Автор или источник", makeInput(block.credit, "Необязательно", (v) => (block.credit = v)))
     );
     return;
   }
 
   if (t === "details") {
     const cbLabel = document.createElement("label");
-    cbLabel.className = "toggle";
+    cbLabel.className = "check-option";
     const cb = document.createElement("input");
     cb.type = "checkbox";
     cb.checked = Boolean(block.is_open);
@@ -503,7 +603,7 @@ function renderBlockBody(block, bodyEl) {
     cbLabel.append(cb, "Открыт по умолчанию");
     bodyEl.append(
       makeField("Заголовок спойлера", makeInput(block.summary, "Подробности", (v) => (block.summary = v))),
-      makeTextarea(block.text, "Скрытый текст…", (v) => (block.text = v), { withToolbar: true }),
+      makeTextarea(block.text, "Скрытый текст", (v) => (block.text = v), { withToolbar: true }),
       cbLabel
     );
     return;
@@ -514,7 +614,7 @@ function renderBlockBody(block, bodyEl) {
       const row = document.createElement("div");
       row.className = "row-2";
       row.append(
-        makeField("Старт", makeInput(block.start || 1, "1", (v) => (block.start = v || 1), "number")),
+        makeField("Начать с", makeInput(block.start || 1, "1", (v) => (block.start = v || 1), "number")),
         makeField(
           "Нумерация",
           makeSelect(
@@ -536,7 +636,7 @@ function renderBlockBody(block, bodyEl) {
     block.items = Array.isArray(block.items) ? block.items : [];
     block.items.forEach((item, idx) => {
       const row = document.createElement("div");
-      row.className = t === "checklist" ? "item-row" : "item-row simple";
+      row.className = t === "checklist" ? "item-row" : "item-row item-row--simple";
       if (t === "checklist") {
         const cb = document.createElement("input");
         cb.type = "checkbox";
@@ -552,17 +652,18 @@ function renderBlockBody(block, bodyEl) {
         if (t === "checklist") block.items[idx].text = v;
         else block.items[idx] = v;
       });
-      const del = makeBtn("✕", "icon-btn danger", () => {
+      const del = makeBtn("✕", "icon-btn icon-btn--danger", () => {
         block.items.splice(idx, 1);
         scheduleAutosave();
         renderBlocks();
       });
+      del.setAttribute("aria-label", "Удалить пункт");
       row.append(inp, del);
       bodyEl.appendChild(row);
     });
 
     bodyEl.appendChild(
-      makeBtn("+ Добавить пункт", "btn btn-secondary btn-sm", () => {
+      makeBtn("Добавить пункт", "btn btn--secondary btn--sm", () => {
         block.items.push(t === "checklist" ? { text: "", checked: false } : "");
         scheduleAutosave();
         renderBlocks();
@@ -576,12 +677,12 @@ function renderBlockBody(block, bodyEl) {
       makeField(
         "Язык",
         makeSelect(
-          CODE_LANGUAGES.map((lang) => ({ value: lang, label: lang || "без подсветки" })),
+          CODE_LANGUAGES.map((lang) => ({ value: lang, label: lang || "Без подсветки" })),
           block.language || "",
           (v) => (block.language = v)
         )
       ),
-      makeTextarea(block.code, "Вставьте код…", (v) => (block.code = v), { isCode: true })
+      makeTextarea(block.code, "Вставьте код", (v) => (block.code = v), { isCode: true })
     );
     return;
   }
@@ -589,7 +690,7 @@ function renderBlockBody(block, bodyEl) {
   if (t === "math") {
     bodyEl.append(
       makeField(
-        "LaTeX-выражение",
+        "Формула LaTeX",
         makeTextarea(block.expression, "\\int_0^1 x^2 dx", (v) => (block.expression = v), { isCode: true })
       )
     );
@@ -601,15 +702,15 @@ function renderBlockBody(block, bodyEl) {
     bodyEl.appendChild(makeField("Подпись таблицы", makeInput(block.caption, "Необязательно", (v) => (block.caption = v))));
 
     const toggles = document.createElement("div");
-    toggles.className = "toggles-row";
+    toggles.className = "options-row";
     [
-      ["has_header", "Шапка"],
+      ["has_header", "Заголовки"],
       ["bordered", "Рамки"],
-      ["striped", "Зебра"],
+      ["striped", "Чередование строк"],
       ["compact", "Компактная"],
     ].forEach(([key, label]) => {
       const lbl = document.createElement("label");
-      lbl.className = "toggle";
+      lbl.className = "check-option";
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = Boolean(block[key]);
@@ -644,25 +745,25 @@ function renderBlockBody(block, bodyEl) {
     const controls = document.createElement("div");
     controls.className = "inline-toolbar";
     controls.append(
-      makeBtn("+ Строка", "btn btn-secondary btn-sm", () => {
+      makeBtn("Добавить строку", "btn btn--secondary btn--sm", () => {
         const cols = block.rows[0]?.length || 2;
         block.rows.push(Array(cols).fill(""));
         scheduleAutosave();
         renderBlocks();
       }),
-      makeBtn("+ Столбец", "btn btn-secondary btn-sm", () => {
+      makeBtn("Добавить столбец", "btn btn--secondary btn--sm", () => {
         block.rows.forEach((r) => r.push(""));
         scheduleAutosave();
         renderBlocks();
       }),
-      makeBtn("- Строка", "btn btn-secondary btn-sm", () => {
+      makeBtn("Убрать строку", "btn btn--ghost btn--sm", () => {
         if (block.rows.length > 1) {
           block.rows.pop();
           scheduleAutosave();
           renderBlocks();
         }
       }),
-      makeBtn("- Столбец", "btn btn-secondary btn-sm", () => {
+      makeBtn("Убрать столбец", "btn btn--ghost btn--sm", () => {
         if ((block.rows[0]?.length || 0) > 1) {
           block.rows.forEach((r) => r.pop());
           scheduleAutosave();
@@ -677,13 +778,13 @@ function renderBlockBody(block, bodyEl) {
   if (["photo", "video", "audio", "document"].includes(t)) {
     bodyEl.append(
       makeField("Файл из медиатеки", makeMediaPicker(t, block.media_id, (v) => (block.media_id = v))),
-      makeField("Или HTTPS URL", makeInput(block.url, "https://...", (v) => (block.url = v))),
+      makeField("Внешний HTTPS URL", makeInput(block.url, "https://...", (v) => (block.url = v))),
       makeField("Подпись", makeInput(block.caption, "Необязательно", (v) => (block.caption = v))),
-      makeField("Источник / автор", makeInput(block.credit, "Необязательно", (v) => (block.credit = v)))
+      makeField("Источник или автор", makeInput(block.credit, "Необязательно", (v) => (block.credit = v)))
     );
     if (t === "photo" || t === "video") {
       const lbl = document.createElement("label");
-      lbl.className = "toggle";
+      lbl.className = "check-option";
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = Boolean(block.spoiler);
@@ -701,8 +802,7 @@ function renderBlockBody(block, bodyEl) {
     block.items = Array.isArray(block.items) ? block.items : [];
     block.items.forEach((item, idx) => {
       const sub = document.createElement("div");
-      sub.className = "card";
-      sub.style.marginBottom = "4px";
+      sub.className = "sub-block";
       const row = document.createElement("div");
       row.className = "row-2";
       const allowedKinds = t === "slideshow" ? ["photo", "video"] : ["photo", "video", "audio", "document"];
@@ -723,8 +823,8 @@ function renderBlockBody(block, bodyEl) {
       );
       sub.append(
         row,
-        makeField("Или HTTPS URL", makeInput(item.url, "https://...", (v) => (item.url = v))),
-        makeBtn("Убрать элемент", "btn btn-danger btn-sm", () => {
+        makeField("Внешний HTTPS URL", makeInput(item.url, "https://...", (v) => (item.url = v))),
+        makeBtn("Убрать элемент", "btn btn--danger btn--sm", () => {
           block.items.splice(idx, 1);
           scheduleAutosave();
           renderBlocks();
@@ -733,7 +833,7 @@ function renderBlockBody(block, bodyEl) {
       bodyEl.appendChild(sub);
     });
     bodyEl.append(
-      makeBtn("+ Добавить медиа", "btn btn-secondary btn-sm", () => {
+      makeBtn("Добавить медиа", "btn btn--secondary btn--sm", () => {
         block.items.push({ kind: "photo", media_id: "", url: "", spoiler: false });
         scheduleAutosave();
         renderBlocks();
@@ -750,7 +850,7 @@ function renderBlockBody(block, bodyEl) {
     row.append(
       makeField("Широта", makeInput(block.lat, "43.2389", (v) => (block.lat = v), "number")),
       makeField("Долгота", makeInput(block.long, "76.8897", (v) => (block.long = v), "number")),
-      makeField("Zoom", makeInput(block.zoom, "14", (v) => (block.zoom = v), "number"))
+      makeField("Масштаб", makeInput(block.zoom, "14", (v) => (block.zoom = v), "number"))
     );
     bodyEl.appendChild(row);
     return;
@@ -759,12 +859,12 @@ function renderBlockBody(block, bodyEl) {
   if (t === "buttons") {
     bodyEl.appendChild(
       makeField(
-        "Выравнивание ряда",
+        "Выравнивание",
         makeSelect(
           [
-            { value: "left", label: "Слева" },
+            { value: "left", label: "По левому краю" },
             { value: "center", label: "По центру" },
-            { value: "right", label: "Справа" },
+            { value: "right", label: "По правому краю" },
           ],
           block.align || "center",
           (v) => (block.align = v)
@@ -774,18 +874,17 @@ function renderBlockBody(block, bodyEl) {
     block.buttons = Array.isArray(block.buttons) ? block.buttons : [];
     block.buttons.forEach((btnCfg, idx) => {
       const box = document.createElement("div");
-      box.className = "card";
-      box.style.marginBottom = "4px";
+      box.className = "sub-block";
       const row = document.createElement("div");
       row.className = "row-2";
       row.append(
         makeField(
-          "Тип",
+          "Действие",
           makeSelect(
             [
-              { value: "url", label: "Ссылка (URL)" },
-              { value: "copy_text", label: "Копировать текст" },
-              { value: "web_app", label: "Mini App (только ЛС)" },
+              { value: "url", label: "Открыть ссылку" },
+              { value: "copy_text", label: "Скопировать текст" },
+              { value: "web_app", label: "Mini App (только личный чат)" },
               { value: "switch_inline_query", label: "Inline-запрос" },
             ],
             btnCfg.button_type || "url",
@@ -796,10 +895,10 @@ function renderBlockBody(block, bodyEl) {
           "Стиль",
           makeSelect(
             [
-              { value: "default", label: "Обычный" },
+              { value: "default", label: "Нейтральный" },
               { value: "primary", label: "Основной" },
               { value: "success", label: "Успех" },
-              { value: "danger", label: "Акцент/Опасн." },
+              { value: "danger", label: "Акцент" },
               { value: "link", label: "Ссылка" },
             ],
             btnCfg.style || "default",
@@ -808,10 +907,10 @@ function renderBlockBody(block, bodyEl) {
         )
       );
       box.append(
-        makeField("Текст кнопки", makeInput(btnCfg.text, "Подробнее", (v) => (btnCfg.text = v))),
+        makeField("Подпись кнопки", makeInput(btnCfg.text, "Подробнее", (v) => (btnCfg.text = v))),
         row,
-        makeField("URL / текст / запрос", makeInput(btnCfg.value, "https://...", (v) => (btnCfg.value = v))),
-        makeBtn("Удалить кнопку", "btn btn-danger btn-sm", () => {
+        makeField("URL, текст или запрос", makeInput(btnCfg.value, "https://...", (v) => (btnCfg.value = v))),
+        makeBtn("Удалить кнопку", "btn btn--danger btn--sm", () => {
           block.buttons.splice(idx, 1);
           scheduleAutosave();
           renderBlocks();
@@ -820,7 +919,7 @@ function renderBlockBody(block, bodyEl) {
       bodyEl.appendChild(box);
     });
     bodyEl.appendChild(
-      makeBtn("+ Добавить кнопку", "btn btn-secondary btn-sm", () => {
+      makeBtn("Добавить кнопку", "btn btn--secondary btn--sm", () => {
         block.buttons.push({ text: "Кнопка", button_type: "url", style: "default", value: "https://" });
         scheduleAutosave();
         renderBlocks();
@@ -831,14 +930,15 @@ function renderBlockBody(block, bodyEl) {
 
   if (t === "divider") {
     const note = document.createElement("div");
-    note.className = "hint";
-    note.textContent = "Горизонтальная линия (<hr/>)";
+    note.className = "section-hint";
+    note.style.marginBottom = "0";
+    note.textContent = "Горизонтальная линия между разделами статьи.";
     bodyEl.appendChild(note);
     return;
   }
 
   if (t === "footer") {
-    bodyEl.append(makeTextarea(block.text, "Подпись, дата, дисклеймер…", (v) => (block.text = v), { withToolbar: true }));
+    bodyEl.append(makeTextarea(block.text, "Подпись, дата или примечание", (v) => (block.text = v), { withToolbar: true }));
   }
 }
 
@@ -847,18 +947,25 @@ function renderBlocks() {
   const blocks = state.activeArticle?.blocks || [];
 
   blocks.forEach((block, index) => {
-    const card = document.createElement("section");
-    card.className = "block-card";
+    const row = document.createElement("section");
+    row.className = "block-row";
+
+    const indexEl = document.createElement("div");
+    indexEl.className = "block-row__index";
+    indexEl.textContent = String(index + 1);
+
+    const content = document.createElement("div");
+    content.className = "block-row__content";
 
     const head = document.createElement("div");
-    head.className = "block-head";
+    head.className = "block-row__head";
 
-    const badge = document.createElement("span");
-    badge.className = "block-type-badge";
-    badge.textContent = `${index + 1}. ${getBlockLabel(block.type)}`;
+    const typeLabel = document.createElement("span");
+    typeLabel.className = "block-row__type";
+    typeLabel.textContent = getBlockLabel(block.type);
 
     const controls = document.createElement("div");
-    controls.className = "block-controls";
+    controls.className = "block-row__controls";
 
     const up = makeBtn("↑", "icon-btn", () => {
       if (index === 0) return;
@@ -866,35 +973,40 @@ function renderBlocks() {
       scheduleAutosave();
       renderBlocks();
     });
+    up.setAttribute("aria-label", "Переместить блок вверх");
+
     const down = makeBtn("↓", "icon-btn", () => {
       if (index >= blocks.length - 1) return;
       [blocks[index + 1], blocks[index]] = [blocks[index], blocks[index + 1]];
       scheduleAutosave();
       renderBlocks();
     });
-    const del = makeBtn("✕", "icon-btn danger", () => {
+    down.setAttribute("aria-label", "Переместить блок вниз");
+
+    const del = makeBtn("✕", "icon-btn icon-btn--danger", () => {
       blocks.splice(index, 1);
       scheduleAutosave();
       renderBlocks();
     });
+    del.setAttribute("aria-label", "Удалить блок");
+
     controls.append(up, down, del);
-    head.append(badge, controls);
+    head.append(typeLabel, controls);
 
     const body = document.createElement("div");
-    body.style.display = "flex";
-    body.style.flexDirection = "column";
-    body.style.gap = "8px";
+    body.className = "block-row__body";
     renderBlockBody(block, body);
 
-    card.append(head, body);
-    els.blocksContainer.appendChild(card);
+    content.append(head, body);
+    row.append(indexEl, content);
+    els.blocksContainer.appendChild(row);
   });
 }
 
 function renderPalette() {
   els.blockPalette.innerHTML = "";
   for (const item of BLOCK_CATALOG) {
-    const btn = makeBtn(`+ ${item.label}`, "palette-btn", () => {
+    const btn = makeBtn(item.label, "palette-btn", () => {
       if (!state.activeArticle) return;
       haptic("light");
       state.activeArticle.blocks.push(createDefaultBlock(item.type));
@@ -906,6 +1018,8 @@ function renderPalette() {
   }
 }
 
+/* --- Превью --- */
+
 async function refreshPreview() {
   if (!state.activeArticle) return;
 
@@ -915,7 +1029,7 @@ async function refreshPreview() {
 
   const savedOk = await saveActiveArticle({ silent: true });
   if (!savedOk) {
-    els.previewWarnings.textContent = "Не удалось сохранить черновик перед предпросмотром.";
+    els.previewWarnings.textContent = "Черновик не удалось сохранить. Проверьте соединение и повторите попытку.";
     els.previewWarnings.classList.remove("hidden");
     return;
   }
@@ -926,14 +1040,20 @@ async function refreshPreview() {
     updateUsagePill(res.plain_text_len);
 
     [
-      `Символов: ${res.plain_text_len} / ${state.limits.max_chars}`,
-      `Блоков: ${res.block_count} / ${state.limits.max_blocks}`,
-      `Медиа: ${res.media_count} / ${state.limits.max_media}`,
-    ].forEach((txt) => {
-      const chip = document.createElement("span");
-      chip.className = "metric-chip";
-      chip.textContent = txt;
-      els.previewMetrics.appendChild(chip);
+      ["Символов", `${res.plain_text_len.toLocaleString("ru-RU")} / ${state.limits.max_chars.toLocaleString("ru-RU")}`],
+      ["Блоков", `${res.block_count} / ${state.limits.max_blocks}`],
+      ["Медиа", `${res.media_count} / ${state.limits.max_media}`],
+    ].forEach(([label, value]) => {
+      const box = document.createElement("div");
+      box.className = "metric-item";
+      const l = document.createElement("span");
+      l.className = "metric-item__label";
+      l.textContent = label;
+      const v = document.createElement("span");
+      v.className = "metric-item__value";
+      v.textContent = value;
+      box.append(l, v);
+      els.previewMetrics.appendChild(box);
     });
 
     if (res.warnings?.length) {
@@ -949,6 +1069,8 @@ async function refreshPreview() {
     els.compiledHtmlView.textContent = "";
   }
 }
+
+/* --- Публикация и каналы --- */
 
 function renderPublishView() {
   const hasChannels = state.channels.length > 0;
@@ -971,20 +1093,21 @@ function renderPublishView() {
     const dt = state.activeArticle.published_at
       ? new Date(state.activeArticle.published_at).toLocaleString("ru-RU")
       : "";
-    els.publishedMeta.textContent = `Последняя публикация: канал ${state.activeArticle.published_channel_id}, msg #${state.activeArticle.published_message_id} (${dt})`;
+    els.publishedMeta.textContent = `Последняя публикация: сообщение #${state.activeArticle.published_message_id} в канале ${state.activeArticle.published_channel_id}, ${dt}`;
   }
 
   els.channelsList.innerHTML = "";
   for (const ch of state.channels) {
     const row = document.createElement("div");
-    row.className = "mini-item";
+    row.className = "list-row";
     const info = document.createElement("span");
     info.textContent = ch.username ? `${ch.title} (@${ch.username})` : ch.title;
-    const del = makeBtn("Убрать", "btn btn-danger btn-sm", async () => {
+    const del = makeBtn("Отключить", "btn btn--danger btn--sm", async () => {
       try {
         await api.deleteChannel(ch.chat_id);
         state.channels = state.channels.filter((c) => c.chat_id !== ch.chat_id);
         renderPublishView();
+        showToast("Канал отключён");
       } catch (err) {
         showToast(err.message, true);
       }
@@ -994,42 +1117,43 @@ function renderPublishView() {
   }
 }
 
+/* --- Медиатека --- */
+
 function renderMediaLibrary() {
   els.mediaList.innerHTML = "";
   if (!state.media.length) {
-    const empty = document.createElement("div");
-    empty.className = "hint";
-    empty.textContent = "Медиатека пуста.";
+    const empty = document.createElement("p");
+    empty.className = "section-hint";
+    empty.textContent = "Медиафайлов пока нет. Загрузите файл или отправьте его боту в чат.";
     els.mediaList.appendChild(empty);
     return;
   }
 
   for (const item of state.media) {
     const card = document.createElement("div");
-    card.className = "media-card";
+    card.className = "media-item";
 
     if (item.media_kind === "photo" && item.preview_url) {
       const img = document.createElement("img");
-      img.className = "media-thumb";
+      img.className = "media-item__thumb";
       img.src = item.preview_url;
       img.alt = item.title;
       card.appendChild(img);
     } else {
       const ph = document.createElement("div");
-      ph.className = "media-placeholder";
-      ph.textContent = item.has_telegram_file_id ? `${item.media_kind} (TG)` : item.media_kind;
+      ph.className = "media-item__placeholder";
+      ph.textContent = item.has_telegram_file_id ? `${item.media_kind} (Telegram)` : item.media_kind;
       card.appendChild(ph);
     }
 
     const title = document.createElement("div");
-    title.className = "media-title";
+    title.className = "media-item__title";
     title.textContent = item.title;
 
     const actions = document.createElement("div");
-    actions.style.display = "flex";
-    actions.style.gap = "4px";
+    actions.className = "media-item__actions";
     actions.append(
-      makeBtn("Вставить", "btn btn-primary btn-sm", () => {
+      makeBtn("Вставить", "btn btn--secondary btn--sm", () => {
         if (!state.activeArticle) return;
         state.activeArticle.blocks.push({
           type: item.media_kind,
@@ -1042,13 +1166,14 @@ function renderMediaLibrary() {
         scheduleAutosave();
         renderBlocks();
         switchView("editor");
-        showToast("Медиаблок добавлен");
+        showToast("Блок добавлен");
       }),
-      makeBtn("✕", "btn btn-danger btn-sm", async () => {
+      makeBtn("Удалить", "btn btn--danger btn--sm", async () => {
         try {
           await api.deleteMedia(item.id);
           state.media = state.media.filter((m) => m.id !== item.id);
           renderMediaLibrary();
+          showToast("Файл удалён");
         } catch (err) {
           showToast(err.message, true);
         }
@@ -1059,12 +1184,14 @@ function renderMediaLibrary() {
   }
 }
 
+/* --- События --- */
+
 function bindEvents() {
   els.btnCreateArticle.addEventListener("click", createNewArticle);
   els.btnSaveNow.addEventListener("click", () => saveActiveArticle({ silent: false, force: true }));
 
   els.tabs.addEventListener("click", (e) => {
-    const btn = e.target.closest(".tab");
+    const btn = e.target.closest(".studio-nav__item");
     if (!btn) return;
     haptic("light");
     switchView(btn.dataset.tab);
@@ -1094,7 +1221,7 @@ function bindEvents() {
     if (!state.lastCompiledHtml) return;
     try {
       await navigator.clipboard.writeText(state.lastCompiledHtml);
-      showToast("Rich HTML скопирован");
+      showToast("Скопировано");
     } catch {
       showToast("Не удалось скопировать", true);
     }
@@ -1108,7 +1235,7 @@ function bindEvents() {
     try {
       await api.sendPreview(state.activeArticle.id);
       haptic("medium");
-      showToast("Превью отправлено в личный чат с ботом");
+      showToast("Превью отправлено");
     } catch (err) {
       showToast(err.message, true);
     } finally {
@@ -1140,7 +1267,7 @@ function bindEvents() {
       if (idx >= 0) state.articles[idx] = res.article;
       renderPublishView();
       haptic("heavy");
-      showToast("Статья опубликована в канал!");
+      showToast("Опубликовано");
     } catch (err) {
       showToast(err.message, true);
     } finally {
@@ -1159,7 +1286,7 @@ function bindEvents() {
       const idx = state.articles.findIndex((a) => a.id === res.article.id);
       if (idx >= 0) state.articles[idx] = res.article;
       renderPublishView();
-      showToast("Опубликованный пост обновлён");
+      showToast("Обновлено");
     } catch (err) {
       showToast(err.message, true);
     } finally {
@@ -1178,7 +1305,7 @@ function bindEvents() {
       else state.channels.unshift(res.channel);
       els.connectChannelInput.value = "";
       renderPublishView();
-      showToast(`Канал «${res.channel.title}» подключён`);
+      showToast("Канал подключён");
     } catch (err) {
       showToast(err.message, true);
     } finally {
@@ -1193,7 +1320,7 @@ function bindEvents() {
       const res = await api.uploadMedia(file, file.name);
       state.media.unshift(res.item);
       renderMediaLibrary();
-      showToast("Файл загружен в медиатеку");
+      showToast("Файл загружен");
     } catch (err) {
       showToast(err.message, true);
     } finally {
@@ -1212,6 +1339,8 @@ function bindEvents() {
 }
 
 async function bootstrap() {
+  initTheme();
+
   if (tg) {
     tg.ready();
     tg.expand();
@@ -1239,13 +1368,19 @@ async function bootstrap() {
     updateUsagePill(0);
     switchView("articles");
   } catch (err) {
-    setStatus("Ошибка авторизации");
+    setStatus("Нет доступа");
     showToast(err.message, true);
     els.articlesList.innerHTML = "";
-    const card = document.createElement("div");
-    card.className = "card hint";
-    card.textContent = "Откройте редактор внутри Telegram через кнопку бота.";
-    els.articlesList.appendChild(card);
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    const h = document.createElement("h2");
+    h.className = "empty-state__title";
+    h.textContent = "Требуется запуск из Telegram";
+    const p = document.createElement("p");
+    p.className = "empty-state__text";
+    p.textContent = "Откройте бота и нажмите кнопку запуска редактора, чтобы авторизоваться.";
+    empty.append(h, p);
+    els.articlesList.appendChild(empty);
   }
 }
 
