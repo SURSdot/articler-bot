@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import Any, AsyncIterator, Final
 
 import aiohttp
 import uvicorn
@@ -17,7 +17,7 @@ from fastapi import FastAPI
 
 from api import create_api_app
 from bot_handlers import create_bot_router
-from config import HEADER_PROXY_SECRET, Settings, get_settings
+from config import DEFAULT_STORAGE_USER_AGENT, HEADER_PROXY_SECRET, Settings, get_settings
 from database import Database
 from storage import create_media_storage
 from telegram_publisher import TelegramPublisher
@@ -28,21 +28,38 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+DEFAULT_RELAY_POOL_LIMIT: Final[int] = 100
+
 
 class RelayAiohttpSession(AiohttpSession):
     """Aiohttp-сессия с заголовком X-Proxy-Secret для исходящего relay через Render."""
 
-    def __init__(self, *, extra_headers: dict[str, str], **kwargs: object) -> None:
-        super().__init__(**kwargs)
-        self._extra_headers = extra_headers
+    def __init__(
+        self,
+        *,
+        extra_headers: dict[str, str],
+        limit: int = DEFAULT_RELAY_POOL_LIMIT,
+        timeout: float = 60.0,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(limit=limit, timeout=timeout, **kwargs)
+        self._extra_headers = {
+            "User-Agent": DEFAULT_STORAGE_USER_AGENT,
+            **extra_headers,
+        }
+        self._connector_limit = limit
+        self._request_timeout = timeout
 
     async def create_session(self) -> aiohttp.ClientSession:
+        if self._should_reset_connector:
+            await self.close()
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(
-                connector=aiohttp.TCPConnector(limit=self.limit),
+                connector=aiohttp.TCPConnector(limit=self._connector_limit),
                 headers=self._extra_headers,
-                timeout=aiohttp.ClientTimeout(total=self.timeout),
+                timeout=aiohttp.ClientTimeout(total=self._request_timeout),
             )
+            self._should_reset_connector = False
         return self._session
 
 
@@ -58,6 +75,7 @@ def _create_bot_session(settings: Settings) -> AiohttpSession | None:
     logger.info("Исходящие запросы Bot API идут через relay: %s", settings.telegram_api_base)
     return RelayAiohttpSession(
         api=api_server,
+        limit=DEFAULT_RELAY_POOL_LIMIT,
         timeout=float(settings.request_timeout_seconds),
         extra_headers=headers,
     )
@@ -150,7 +168,7 @@ app = build_application()
 if __name__ == "__main__":
     cfg = get_settings()
     uvicorn.run(
-        "main:app",
+        app,
         host=cfg.app_host,
         port=cfg.app_port,
         reload=False,
