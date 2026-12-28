@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Редактор нативных статей Telegram</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <header class="topbar">
+        <div class="topbar-title">
+          <span class="app-brand">Article Studio</span>
+          <span id="save-status" class="save-status">Готово</span>
+        </div>
+        <div id="usage-pill" class="usage-pill">0 / 32 768</div>
+      </header>
+
+      <nav id="tabs" class="tabs hidden" role="tablist">
+        <button class="tab active" data-tab="editor" type="button">Редактор</button>
+        <button class="tab" data-tab="preview" type="button">Превью</button>
+        <button class="tab" data-tab="publish" type="button">Публикация</button>
+        <button class="tab" data-tab="media" type="button">Медиа</button>
+      </nav>
+
+      <main id="view-articles" class="view">
+        <div class="section-header">
+          <h1>Мои статьи</h1>
+          <button id="btn-create-article" class="btn btn-primary" type="button">+ Новая</button>
+        </div>
+        <div id="articles-list" class="card-list"></div>
+      </main>
+
+      <main id="view-editor" class="view hidden">
+        <div class="card title-card">
+          <label class="field-label" for="article-title">Название черновика</label>
+          <input id="article-title" class="input input-title" type="text" maxlength="160" placeholder="Заголовок статьи" />
+          <div class="toggles-row">
+            <label class="toggle"><input id="setting-rtl" type="checkbox" /> RTL-текст</label>
+            <label class="toggle"><input id="setting-skip-entities" type="checkbox" /> Без авто-ссылок</label>
+          </div>
+        </div>
+
+        <div id="blocks-container" class="blocks-list"></div>
+
+        <div class="card add-block-card">
+          <div class="field-label">Добавить блок</div>
+          <div id="block-palette" class="palette"></div>
+        </div>
+      </main>
+
+      <main id="view-preview" class="view hidden">
+        <div class="card">
+          <div class="section-header compact">
+            <h2>Нативный вид статьи</h2>
+            <button id="btn-refresh-preview" class="btn btn-secondary btn-sm" type="button">Обновить</button>
+          </div>
+          <div id="preview-metrics" class="metrics-row"></div>
+          <div id="preview-warnings" class="warnings-box hidden"></div>
+          <article id="preview-surface" class="tg-preview"></article>
+        </div>
+
+        <div class="card">
+          <div class="section-header compact">
+            <h2>Скомпилированный Rich HTML</h2>
+            <button id="btn-copy-html" class="btn btn-secondary btn-sm" type="button">Копировать</button>
+          </div>
+          <pre id="compiled-html-view" class="code-out"></pre>
+        </div>
+      </main>
+
+      <main id="view-publish" class="view hidden">
+        <div class="card">
+          <h2>Быстрая проверка</h2>
+          <p class="hint">Бот отправит нативное сообщение <code>sendRichMessage</code> в ваш личный чат.</p>
+          <button id="btn-send-preview" class="btn btn-secondary btn-block" type="button">Отправить превью себе</button>
+        </div>
+
+        <div class="card">
+          <h2>Публикация в канал</h2>
+          <div id="publish-channels-empty" class="hint hidden">
+            Нет подключённых каналов. Добавьте бота администратором с правом публикации и подключите канал ниже.
+          </div>
+          <label class="field-label" for="publish-channel-select">Канал</label>
+          <select id="publish-channel-select" class="input"></select>
+          <div class="toggles-row">
+            <label class="toggle"><input id="opt-silent" type="checkbox" /> Без звука</label>
+            <label class="toggle"><input id="opt-protect" type="checkbox" /> Защита контента</label>
+          </div>
+          <button id="btn-publish-new" class="btn btn-primary btn-block" type="button">Опубликовать в канал</button>
+          <button id="btn-publish-update" class="btn btn-secondary btn-block hidden" type="button">
+            Обновить опубликованный пост
+          </button>
+          <div id="published-meta" class="hint published-meta hidden"></div>
+        </div>
+
+        <div class="card">
+          <h2>Подключить канал</h2>
+          <div class="inline-form">
+            <input id="connect-channel-input" class="input" type="text" placeholder="@channel или -100..." />
+            <button id="btn-connect-channel" class="btn btn-secondary" type="button">Добавить</button>
+          </div>
+          <div id="channels-list" class="mini-list"></div>
+        </div>
+      </main>
+
+      <main id="view-media" class="view hidden">
+        <div class="card">
+          <div class="section-header compact">
+            <h2>Медиатека</h2>
+            <label class="btn btn-primary btn-sm upload-label">
+              Загрузить
+              <input id="media-file-input" type="file" hidden accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,audio/mpeg,audio/ogg,audio/mp4,application/pdf,application/zip,text/plain" />
+            </label>
+          </div>
+          <p class="hint">Также можно отправлять фото, видео, аудио или файлы прямо в чат с ботом — они появятся здесь автоматически.</p>
+          <div id="media-list" class="media-grid"></div>
+        </div>
+      </main>
+
+      <div id="toast" class="toast hidden" role="status"></div>
+    </div>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
