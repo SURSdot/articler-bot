@@ -15,6 +15,7 @@ const tg = window.Telegram?.WebApp;
 const THEME_STORAGE_KEY = "article_studio_theme";
 const AUTOSAVE_DELAY_MS = 1000;
 const TOAST_DURATION_MS = 2800;
+const DESKTOP_PLATFORMS = new Set(["tdesktop", "macos", "web", "weba", "webk", "unigram"]);
 
 const state = {
   user: null,
@@ -164,6 +165,21 @@ function applySafeAreas() {
   const bottom = tg.safeAreaInset?.bottom || 0;
   document.documentElement.style.setProperty("--tg-content-safe-area-inset-top", `${top}px`);
   document.documentElement.style.setProperty("--tg-safe-area-inset-bottom", `${bottom}px`);
+}
+
+function requestDesktopFullscreen() {
+  if (!tg) return;
+  const platform = String(tg.platform || "").toLowerCase();
+  if (!DESKTOP_PLATFORMS.has(platform)) return;
+  if (tg.isFullscreen) return;
+  if (typeof tg.requestFullscreen !== "function") return;
+  if (typeof tg.isVersionAtLeast === "function" && !tg.isVersionAtLeast("8.0")) return;
+
+  try {
+    tg.requestFullscreen();
+  } catch {
+    // Клиент отклонил полноэкранный режим — остаёмся в expand()
+  }
 }
 
 function estimateArticleChars() {
@@ -1347,6 +1363,13 @@ async function bootstrap() {
     applySafeAreas();
     tg.onEvent?.("safeAreaChanged", applySafeAreas);
     tg.onEvent?.("contentSafeAreaChanged", applySafeAreas);
+    tg.onEvent?.("fullscreenChanged", applySafeAreas);
+    tg.onEvent?.("fullscreenFailed", () => {
+      // На старых или ограниченных клиентах просто остаёмся в развёрнутом окне
+      tg.expand?.();
+      applySafeAreas();
+    });
+    requestDesktopFullscreen();
   }
 
   renderPalette();
