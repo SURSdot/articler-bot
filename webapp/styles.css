@@ -925,30 +925,139 @@ select.input {
   gap: var(--space-2);
 }
 
-.inline-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
+/* --------------------------------------------------------------------------
+   Rich Inline Editor (contenteditable) & Floating Selection Context Menu
+   -------------------------------------------------------------------------- */
 
-.tool-btn {
-  appearance: none;
+.rich-editor {
+  width: 100%;
+  min-height: 96px;
   border: 1px solid var(--rule);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--ink);
-  min-height: 28px;
-  padding: 2px 10px;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+  padding: 9px 12px;
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 1.5;
+  overflow-wrap: break-word;
+  white-space: pre-wrap;
+  cursor: text;
+  transition: border-color 120ms ease;
 }
 
-.tool-btn:hover {
+.rich-editor--single {
+  min-height: 40px;
+  white-space: nowrap;
+  overflow-x: auto;
+}
+
+.rich-editor:hover {
+  border-color: var(--ink-muted);
+}
+
+.rich-editor:focus {
+  outline: none;
+  border-color: var(--ink);
+}
+
+.rich-editor:empty::before {
+  content: attr(data-placeholder);
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+
+.rich-editor b,
+.rich-editor strong {
+  font-weight: 700;
+}
+
+.rich-editor a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.rich-editor code {
+  padding: 1px 4px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--rule);
+  font-size: 0.92em;
+}
+
+.rich-editor mark {
+  background: var(--ink);
+  color: var(--accent-ink);
+  padding: 0 3px;
+}
+
+.rich-editor tg-spoiler {
+  background: var(--surface-subtle);
+  border-bottom: 1px dashed var(--ink);
+  padding: 0 2px;
+}
+
+.rich-editor tg-math {
+  border-bottom: 1px dotted var(--ink-muted);
+  font-style: italic;
+}
+
+.selection-menu {
+  position: fixed;
+  z-index: 90;
+  background: var(--surface);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  padding: 4px;
+  max-width: calc(100vw - 16px);
+}
+
+.selection-menu__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.selection-menu__btn {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink);
+  min-width: 32px;
+  min-height: 32px;
+  padding: 4px 9px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 100ms ease, color 100ms ease, border-color 100ms ease;
+}
+
+.selection-menu__btn:hover {
+  background: var(--surface-subtle);
+}
+
+.selection-menu__btn.is-active {
   background: var(--ink);
   color: var(--accent-ink);
   border-color: var(--ink);
+}
+
+.selection-menu__link-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
+.selection-menu__link-input {
+  min-width: 190px;
+  width: min(260px, 56vw);
+  padding: 6px 9px;
+  font-size: 13px;
+  min-height: 32px;
 }
 
 .item-row {

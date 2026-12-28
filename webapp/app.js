@@ -1,17 +1,17 @@
-/** Главный контроллер Articler: темы, фуллскрин на десктопе, смена типа текстовых блоков, загрузка медиа с устройства, импорт и публикация. */
+/** Главный контроллер Articler: темы, фуллскрин, контекстное меню выделения, смена типа блоков, загрузка медиа и импорт. */
 
-import { api } from "./api.js?v=10";
+import { api } from "./api.js?v=11";
 import {
   BLOCK_CATALOG,
   CODE_LANGUAGES,
-  INLINE_TOOLS,
   TEXT_BLOCK_TYPES,
   convertTextBlock,
   createDefaultBlock,
   getBlockLabel,
   isTextBlock,
   renderSafePreviewHtml,
-} from "./blocks.js?v=10";
+} from "./blocks.js?v=11";
+import { initSelectionMenu, makeRichEditor } from "./rich_editor.js?v=11";
 
 const tg = window.Telegram?.WebApp;
 
@@ -223,26 +223,33 @@ function requestDesktopFullscreen() {
   }
 }
 
+function countPlainChars(rawHtml) {
+  return String(rawHtml ?? "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .length;
+}
+
 function countArticleChars(article) {
   if (!article) return 0;
   let total = 0;
   for (const block of article.blocks || []) {
-    if (typeof block.text === "string") total += block.text.length;
-    if (typeof block.summary === "string") total += block.summary.length;
-    if (typeof block.credit === "string") total += block.credit.length;
-    if (typeof block.caption === "string") total += block.caption.length;
+    if (typeof block.text === "string") total += countPlainChars(block.text);
+    if (typeof block.summary === "string") total += countPlainChars(block.summary);
+    if (typeof block.credit === "string") total += countPlainChars(block.credit);
+    if (typeof block.caption === "string") total += countPlainChars(block.caption);
     if (typeof block.code === "string") total += block.code.length;
     if (typeof block.expression === "string") total += block.expression.length;
     if (Array.isArray(block.items)) {
       for (const item of block.items) {
-        if (typeof item === "string") total += item.length;
-        else if (item && typeof item.text === "string") total += item.text.length;
+        if (typeof item === "string") total += countPlainChars(item);
+        else if (item && typeof item.text === "string") total += countPlainChars(item.text);
       }
     }
     if (Array.isArray(block.rows)) {
       for (const row of block.rows) {
         if (Array.isArray(row)) {
-          for (const cell of row) total += String(cell ?? "").length;
+          for (const cell of row) total += countPlainChars(cell);
         }
       }
     }
@@ -519,7 +526,7 @@ async function createNewArticle() {
       title: "Новая статья",
       blocks: [
         { type: "heading", level: 1, text: "Заголовок статьи", anchor: "" },
-        { type: "paragraph", text: "Начните писать текст здесь. Новые блоки добавляются из палитры." },
+        { type: "paragraph", text: "Выделите любой фрагмент текста, чтобы отформатировать его через контекстное меню." },
       ],
       settings: { is_rtl: false, skip_entity_detection: false },
     });
@@ -633,32 +640,6 @@ function makeBtn(label, className, onClick) {
   return btn;
 }
 
-function insertTagIntoInput(inputEl, openTag, closeTag, onChange) {
-  const start = inputEl.selectionStart ?? inputEl.value.length;
-  const end = inputEl.selectionEnd ?? inputEl.value.length;
-  const selected = inputEl.value.slice(start, end);
-  inputEl.value = inputEl.value.slice(0, start) + openTag + selected + closeTag + inputEl.value.slice(end);
-  inputEl.focus();
-  const cursor = start + openTag.length + selected.length;
-  inputEl.setSelectionRange(cursor, cursor);
-  onChange(inputEl.value);
-}
-
-function buildInlineToolbar(inputEl, onChange) {
-  const bar = document.createElement("div");
-  bar.className = "inline-toolbar";
-  for (const tool of INLINE_TOOLS) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "tool-btn";
-    btn.textContent = tool.label;
-    btn.title = tool.title;
-    btn.addEventListener("click", () => insertTagIntoInput(inputEl, tool.open, tool.close, onChange));
-    bar.appendChild(btn);
-  }
-  return bar;
-}
-
 function makeField(labelText, inputEl) {
   const wrap = document.createElement("div");
   const label = document.createElement("label");
@@ -683,8 +664,7 @@ function makeInput(value, placeholder, onInput, type = "text") {
   return input;
 }
 
-function makeTextarea(value, placeholder, onInput, { withToolbar = false, isCode = false } = {}) {
-  const frag = document.createDocumentFragment();
+function makePlainTextarea(value, placeholder, onInput, { isCode = false } = {}) {
   const ta = document.createElement("textarea");
   ta.className = `textarea${isCode ? " textarea--code" : ""}`;
   ta.value = value ?? "";
@@ -695,16 +675,19 @@ function makeTextarea(value, placeholder, onInput, { withToolbar = false, isCode
   };
   ta.addEventListener("input", sync);
   ta.addEventListener("change", sync);
-  if (withToolbar) {
-    frag.appendChild(
-      buildInlineToolbar(ta, (nextVal) => {
-        onInput(nextVal);
-        scheduleAutosave();
-      })
-    );
-  }
-  frag.appendChild(ta);
-  return frag;
+  return ta;
+}
+
+function makeFormattedField(value, placeholder, onInput, { singleLine = false } = {}) {
+  return makeRichEditor(
+    value,
+    placeholder,
+    (nextHtml) => {
+      onInput(nextHtml);
+      scheduleAutosave();
+    },
+    { singleLine }
+  );
 }
 
 function makeSelect(options, current, onChange) {
@@ -733,7 +716,6 @@ function makeMediaPicker(kindFilter, currentId, onPick) {
   return makeSelect(options, currentId || "", onPick);
 }
 
-/** Кнопка прямой загрузки файла с телефона/ПК прямо внутри медиаблока. */
 function makeInlineMediaUpload(expectedKind, onUploaded) {
   const wrap = document.createElement("div");
   wrap.className = "block-media-actions";
@@ -817,19 +799,22 @@ function renderBlockBody(block, bodyEl) {
       ),
       makeField("Якорь", makeInput(block.anchor, "intro", (v) => (block.anchor = v)))
     );
-    bodyEl.append(row, makeInput(block.text, "Текст заголовка", (v) => (block.text = v)));
+    bodyEl.append(
+      row,
+      makeFormattedField(block.text, "Текст заголовка", (v) => (block.text = v), { singleLine: true })
+    );
     return;
   }
 
   if (t === "paragraph") {
-    bodyEl.append(makeTextarea(block.text, "Текст абзаца", (v) => (block.text = v), { withToolbar: true }));
+    bodyEl.append(makeFormattedField(block.text, "Текст абзаца", (v) => (block.text = v)));
     return;
   }
 
   if (t === "blockquote" || t === "expandable_blockquote" || t === "pullquote") {
     bodyEl.append(
-      makeTextarea(block.text, "Текст цитаты", (v) => (block.text = v), { withToolbar: true }),
-      makeField("Автор или источник", makeInput(block.credit, "Необязательно", (v) => (block.credit = v)))
+      makeFormattedField(block.text, "Текст цитаты", (v) => (block.text = v)),
+      makeField("Автор или источник", makeFormattedField(block.credit, "Необязательно", (v) => (block.credit = v), { singleLine: true }))
     );
     return;
   }
@@ -846,8 +831,8 @@ function renderBlockBody(block, bodyEl) {
     });
     cbLabel.append(cb, "Открыт по умолчанию");
     bodyEl.append(
-      makeField("Заголовок спойлера", makeInput(block.summary, "Подробности", (v) => (block.summary = v))),
-      makeTextarea(block.text, "Скрытый текст", (v) => (block.text = v), { withToolbar: true }),
+      makeField("Заголовок спойлера", makeFormattedField(block.summary, "Подробности", (v) => (block.summary = v), { singleLine: true })),
+      makeFormattedField(block.text, "Скрытый текст", (v) => (block.text = v)),
       cbLabel
     );
     return;
@@ -892,10 +877,15 @@ function renderBlockBody(block, bodyEl) {
         row.appendChild(cb);
       }
       const val = t === "checklist" ? item.text : item;
-      const inp = makeInput(val, `Пункт ${idx + 1}`, (v) => {
-        if (t === "checklist") block.items[idx].text = v;
-        else block.items[idx] = v;
-      });
+      const inp = makeFormattedField(
+        val,
+        `Пункт ${idx + 1}`,
+        (v) => {
+          if (t === "checklist") block.items[idx].text = v;
+          else block.items[idx] = v;
+        },
+        { singleLine: true }
+      );
       const del = makeBtn("✕", "icon-btn icon-btn--danger", () => {
         block.items.splice(idx, 1);
         scheduleAutosave();
@@ -926,7 +916,7 @@ function renderBlockBody(block, bodyEl) {
           (v) => (block.language = v)
         )
       ),
-      makeTextarea(block.code, "Вставьте код", (v) => (block.code = v), { isCode: true })
+      makePlainTextarea(block.code, "Вставьте код", (v) => (block.code = v), { isCode: true })
     );
     return;
   }
@@ -935,7 +925,7 @@ function renderBlockBody(block, bodyEl) {
     bodyEl.append(
       makeField(
         "Формула LaTeX",
-        makeTextarea(block.expression, "\\int_0^1 x^2 dx", (v) => (block.expression = v), { isCode: true })
+        makePlainTextarea(block.expression, "\\int_0^1 x^2 dx", (v) => (block.expression = v), { isCode: true })
       )
     );
     return;
@@ -943,7 +933,7 @@ function renderBlockBody(block, bodyEl) {
 
   if (t === "table") {
     block.rows = Array.isArray(block.rows) && block.rows.length ? block.rows : [["Колонка 1", "Колонка 2"]];
-    bodyEl.appendChild(makeField("Подпись таблицы", makeInput(block.caption, "Необязательно", (v) => (block.caption = v))));
+    bodyEl.appendChild(makeField("Подпись таблицы", makeFormattedField(block.caption, "Необязательно", (v) => (block.caption = v), { singleLine: true })));
 
     const toggles = document.createElement("div");
     toggles.className = "options-row";
@@ -975,9 +965,14 @@ function renderBlockBody(block, bodyEl) {
       r.forEach((cellVal, cIdx) => {
         const td = document.createElement("td");
         td.appendChild(
-          makeInput(cellVal, rIdx === 0 && block.has_header ? "Заголовок" : "Ячейка", (v) => {
-            block.rows[rIdx][cIdx] = v;
-          })
+          makeFormattedField(
+            cellVal,
+            rIdx === 0 && block.has_header ? "Заголовок" : "Ячейка",
+            (v) => {
+              block.rows[rIdx][cIdx] = v;
+            },
+            { singleLine: true }
+          )
         );
         tr.appendChild(td);
       });
@@ -987,7 +982,7 @@ function renderBlockBody(block, bodyEl) {
     bodyEl.appendChild(wrap);
 
     const controls = document.createElement("div");
-    controls.className = "inline-toolbar";
+    controls.className = "block-media-actions";
     controls.append(
       makeBtn("Добавить строку", "btn btn--secondary btn--sm", () => {
         const cols = block.rows[0]?.length || 2;
@@ -1042,8 +1037,8 @@ function renderBlockBody(block, bodyEl) {
         block.url = v;
         if (v.trim()) block.media_id = "";
       })),
-      makeField("Подпись", makeInput(block.caption, "Необязательно", (v) => (block.caption = v))),
-      makeField("Источник или автор", makeInput(block.credit, "Необязательно", (v) => (block.credit = v)))
+      makeField("Подпись", makeFormattedField(block.caption, "Необязательно", (v) => (block.caption = v), { singleLine: true })),
+      makeField("Источник или автор", makeFormattedField(block.credit, "Необязательно", (v) => (block.credit = v), { singleLine: true }))
     );
     if (t === "photo" || t === "video") {
       const lbl = document.createElement("label");
@@ -1119,8 +1114,8 @@ function renderBlockBody(block, bodyEl) {
         scheduleAutosave();
         renderBlocks();
       }),
-      makeField("Общая подпись", makeInput(block.caption, "Необязательно", (v) => (block.caption = v))),
-      makeField("Автор", makeInput(block.credit, "Необязательно", (v) => (block.credit = v)))
+      makeField("Общая подпись", makeFormattedField(block.caption, "Необязательно", (v) => (block.caption = v), { singleLine: true })),
+      makeField("Автор", makeFormattedField(block.credit, "Необязательно", (v) => (block.credit = v), { singleLine: true }))
     );
     return;
   }
@@ -1219,7 +1214,7 @@ function renderBlockBody(block, bodyEl) {
   }
 
   if (t === "footer") {
-    bodyEl.append(makeTextarea(block.text, "Подпись, дата или примечание", (v) => (block.text = v), { withToolbar: true }));
+    bodyEl.append(makeFormattedField(block.text, "Подпись, дата или примечание", (v) => (block.text = v)));
   }
 }
 
@@ -1718,6 +1713,7 @@ function bindEvents() {
 
 async function bootstrap() {
   initTheme();
+  initSelectionMenu();
 
   if (tg) {
     tg.ready();
