@@ -86,6 +86,10 @@ def create_api_app(
     lifespan: Any = None,
 ) -> FastAPI:
     """Собирает FastAPI-приложение с API и статикой Mini App на одном origin."""
+    import mimetypes
+
+    mimetypes.add_type("font/woff2", ".woff2")
+
     app = FastAPI(title="Telegram Native Article Studio", version="1.0.0", lifespan=lifespan)
 
     @app.middleware("http")

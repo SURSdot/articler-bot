@@ -1,7 +1,53 @@
 /* ==========================================================================
-   Articler — Monochrome Swiss Minimalism + Akrobat Typography
-   Pure achromatic light & dark themes, responsive grid (mobile → desktop)
+   Articler — Monochrome Swiss Minimalism
+   UI typography: Articulat CF (self-hosted / Adobe Fonts)
+   Logo wordmark (.brand-name): kept on Akrobat
    ========================================================================== */
+
+@font-face {
+  font-family: "Articulat CF";
+  src:
+    local("Articulat CF Regular"),
+    local("ArticulatCF-Regular"),
+    url("fonts/ARTICULATCF-REGULAR.otf") format("opentype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Articulat CF";
+  src:
+    local("Articulat CF Medium"),
+    local("ArticulatCF-Medium"),
+    url("fonts/ARTICULATCF-MEDIUM.otf") format("opentype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Articulat CF";
+  src:
+    local("Articulat CF DemiBold"),
+    local("Articulat CF Demi Bold"),
+    local("ArticulatCF-DemiBold"),
+    url("fonts/ARTICULATCF-DEMIBOLD.otf") format("opentype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Articulat CF";
+  src:
+    local("Articulat CF Bold"),
+    local("ArticulatCF-Bold"),
+    url("fonts/ARTICULATCF-BOLD.otf") format("opentype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
 
 :root,
 :root[data-theme="light"] {
@@ -57,7 +103,8 @@
 }
 
 :root {
-  --font-main: "Akrobat", "Helvetica Neue", Arial, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-main: "Articulat CF", "articulat-cf", "Helvetica Neue", Arial, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-logo: "Akrobat", "Helvetica Neue", Arial, -apple-system, BlinkMacSystemFont, sans-serif;
 
   --radius: 2px;
   --space-1: 4px;
@@ -95,10 +142,10 @@ body {
   padding: 0;
   background: var(--canvas);
   color: var(--ink);
-  font-size: 18px;
-  font-weight: 500;
-  line-height: 1.45;
-  letter-spacing: 0.01em;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: -0.005em;
   font-synthesis: none;
   text-rendering: auto;
   -webkit-font-smoothing: auto;
@@ -165,7 +212,9 @@ body {
   filter: invert(1);
 }
 
+/* Шрифт в логотипе не трогаем — оставлен Akrobat */
 .brand-name {
+  font-family: var(--font-logo);
   font-size: 20px;
   font-weight: 700;
   line-height: 1;
@@ -174,7 +223,7 @@ body {
 }
 
 .save-status {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--ink-muted);
   white-space: nowrap;
@@ -187,8 +236,8 @@ body {
 }
 
 .usage-meter {
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--ink-muted);
   padding: 0 var(--space-2);
@@ -197,12 +246,12 @@ body {
 
 .usage-meter.warn {
   color: var(--ink);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .usage-meter.danger {
   color: var(--ink);
-  font-weight: 800;
+  font-weight: 700;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -270,8 +319,8 @@ body {
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--ink-muted);
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 500;
   padding: var(--space-3) 0;
   min-height: 44px;
   white-space: nowrap;
@@ -285,7 +334,7 @@ body {
 
 .studio-nav__item.active {
   color: var(--ink);
-  font-weight: 700;
+  font-weight: 600;
   border-bottom-color: var(--ink);
 }
 
@@ -322,30 +371,30 @@ body {
 
 .page-title {
   margin: 0;
-  font-size: clamp(2rem, 3.8vw, 3rem);
+  font-size: clamp(1.85rem, 3.4vw, 2.75rem);
   font-weight: 700;
-  line-height: 1.05;
-  letter-spacing: -0.01em;
+  line-height: 1.08;
+  letter-spacing: -0.025em;
 }
 
 .page-lead {
   margin: var(--space-2) 0 0;
-  font-size: 16px;
-  font-weight: 500;
+  font-size: 15px;
+  font-weight: 400;
   color: var(--ink-muted);
   max-width: 60ch;
 }
 
 .section-heading {
   margin: 0 0 var(--space-2);
-  font-size: 19px;
-  font-weight: 700;
-  letter-spacing: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
 }
 
 .section-hint {
   margin: 0 0 var(--space-4);
-  font-size: 15px;
+  font-size: 14px;
   color: var(--ink-muted);
   max-width: 60ch;
 }
@@ -374,7 +423,7 @@ body {
 
 .meta-line {
   margin: var(--space-3) 0 0;
-  font-size: 15px;
+  font-size: 14px;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -388,10 +437,10 @@ body {
   border: 1px solid transparent;
   border-radius: var(--radius);
   padding: 9px 16px;
-  min-height: 40px;
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
+  min-height: 38px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
   line-height: 1;
   display: inline-flex;
   align-items: center;
@@ -453,9 +502,9 @@ body {
 }
 
 .btn--sm {
-  min-height: 34px;
+  min-height: 32px;
   padding: 6px 12px;
-  font-size: 14px;
+  font-size: 13px;
 }
 
 .upload-trigger {
@@ -468,11 +517,11 @@ body {
   border-radius: var(--radius);
   background: transparent;
   color: var(--ink-muted);
-  min-width: 32px;
-  min-height: 32px;
+  min-width: 30px;
+  min-height: 30px;
   padding: 0 6px;
-  font-size: 15px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 500;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
 }
@@ -497,8 +546,8 @@ body {
 
 .field__label {
   display: block;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--ink-muted);
   margin-bottom: 5px;
 }
@@ -512,9 +561,9 @@ select.input {
   background: var(--surface);
   color: var(--ink);
   padding: 9px 12px;
-  font-size: 16px;
-  font-weight: 500;
-  line-height: 1.4;
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 1.45;
   transition: border-color 120ms ease;
 }
 
@@ -537,10 +586,10 @@ select.input {
   background: transparent;
   color: var(--ink);
   padding: var(--space-2) 0;
-  font-size: clamp(1.75rem, 3.4vw, 2.5rem);
+  font-size: clamp(1.6rem, 3vw, 2.25rem);
   font-weight: 700;
-  line-height: 1.12;
-  letter-spacing: -0.01em;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
   transition: border-color 120ms ease;
 }
 
@@ -555,8 +604,8 @@ select.input {
 }
 
 .textarea--code {
-  font-size: 15px;
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 1.5;
   background: var(--surface-subtle);
 }
 
@@ -571,7 +620,7 @@ select.input {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: 15px;
+  font-size: 14px;
   color: var(--ink);
   cursor: pointer;
 }
@@ -638,10 +687,10 @@ select.input {
 }
 
 .article-row__title {
-  font-size: 21px;
-  font-weight: 700;
-  letter-spacing: 0;
-  line-height: 1.2;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
   color: var(--ink);
   text-decoration: underline;
   text-decoration-color: transparent;
@@ -658,18 +707,18 @@ select.input {
   flex-wrap: wrap;
   gap: var(--space-4);
   margin-top: var(--space-1);
-  font-size: 14px;
+  font-size: 13px;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .article-row__status {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink-muted);
 }
 
 .article-row__status--published {
-  font-weight: 700;
+  font-weight: 600;
   color: var(--ink);
 }
 
@@ -694,13 +743,13 @@ select.input {
 
 .empty-state__title {
   margin: 0 0 var(--space-2);
-  font-size: 22px;
-  font-weight: 700;
+  font-size: 20px;
+  font-weight: 600;
 }
 
 .empty-state__text {
   margin: 0 0 var(--space-4);
-  font-size: 16px;
+  font-size: 15px;
   color: var(--ink-muted);
 }
 
@@ -738,8 +787,8 @@ select.input {
 }
 
 .block-row__index {
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--ink-muted);
   padding-top: 4px;
@@ -760,8 +809,8 @@ select.input {
 }
 
 .block-row__type {
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--ink);
 }
 
@@ -798,10 +847,10 @@ select.input {
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--ink);
-  min-height: 30px;
+  min-height: 28px;
   padding: 2px 10px;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
   transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
 }
@@ -845,7 +894,7 @@ select.input {
 
 .palette-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
   gap: var(--space-1);
 }
 
@@ -856,8 +905,8 @@ select.input {
   background: var(--surface);
   color: var(--ink);
   padding: 9px 11px;
-  font-size: 15px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
   transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
@@ -890,15 +939,15 @@ select.input {
 }
 
 .metric-item__label {
-  font-size: 14px;
+  font-size: 13px;
   color: var(--ink-muted);
 }
 
 .metric-item__value {
-  font-size: 24px;
-  font-weight: 700;
+  font-size: 22px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0;
+  letter-spacing: -0.02em;
 }
 
 .notice {
@@ -908,12 +957,12 @@ select.input {
   border-left: 2px solid var(--ink);
   background: var(--surface-subtle);
   color: var(--ink);
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .notice--warn {
   border-left: 4px solid var(--ink);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .tg-preview {
@@ -925,22 +974,23 @@ select.input {
 }
 
 .tg-preview h1 {
-  font-size: 2rem;
+  font-size: 1.85rem;
   font-weight: 700;
-  letter-spacing: -0.01em;
-  line-height: 1.12;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
   margin: 0 0 var(--space-3);
 }
 
 .tg-preview h2 {
-  font-size: 1.5rem;
-  font-weight: 700;
+  font-size: 1.4rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
   margin: var(--space-5) 0 var(--space-2);
 }
 
 .tg-preview h3 {
-  font-size: 1.25rem;
-  font-weight: 700;
+  font-size: 1.15rem;
+  font-weight: 600;
   margin: var(--space-4) 0 var(--space-2);
 }
 
@@ -964,7 +1014,7 @@ select.input {
 .tg-preview blockquote cite {
   display: block;
   margin-top: var(--space-1);
-  font-size: 14px;
+  font-size: 13px;
   font-style: normal;
   color: var(--ink-muted);
 }
@@ -974,8 +1024,8 @@ select.input {
   padding: var(--space-4) 0;
   border-top: 1px solid var(--rule-strong);
   border-bottom: 1px solid var(--rule-strong);
-  font-size: 19px;
-  font-weight: 600;
+  font-size: 17px;
+  font-weight: 500;
 }
 
 .tg-preview details {
@@ -985,7 +1035,7 @@ select.input {
 }
 
 .tg-preview summary {
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
 }
 
@@ -994,19 +1044,19 @@ select.input {
   padding: var(--space-4);
   background: var(--code-bg);
   color: var(--code-ink);
-  font-size: 15px;
+  font-size: 14px;
   overflow-x: auto;
 }
 
 .tg-preview code {
-  font-size: 0.95em;
+  font-size: 0.92em;
 }
 
 .tg-preview table {
   border-collapse: collapse;
   width: 100%;
   margin: var(--space-4) 0;
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .tg-preview th,
@@ -1018,7 +1068,7 @@ select.input {
 
 .tg-preview th {
   border-bottom: 1px solid var(--rule-strong);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .tg-preview hr {
@@ -1028,7 +1078,7 @@ select.input {
 }
 
 .tg-preview footer {
-  font-size: 14px;
+  font-size: 13px;
   color: var(--ink-muted);
   margin-top: var(--space-4);
 }
@@ -1042,7 +1092,7 @@ select.input {
   border: 1px dashed var(--rule);
   padding: var(--space-4);
   margin: var(--space-3) 0;
-  font-size: 15px;
+  font-size: 14px;
   color: var(--ink-muted);
   text-align: center;
 }
@@ -1058,8 +1108,8 @@ select.input {
   padding: 7px 14px;
   border: 1px solid var(--rule);
   border-radius: var(--radius);
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 600;
   background: var(--surface-subtle);
   color: var(--ink);
 }
@@ -1093,8 +1143,8 @@ select.input {
   padding: var(--space-4);
   background: var(--code-bg);
   color: var(--code-ink);
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.55;
   max-height: 360px;
   overflow: auto;
   white-space: pre-wrap;
@@ -1117,7 +1167,7 @@ select.input {
   gap: var(--space-3);
   padding: var(--space-3) 0;
   border-bottom: 1px solid var(--rule);
-  font-size: 16px;
+  font-size: 15px;
 }
 
 .media-grid {
@@ -1151,14 +1201,14 @@ select.input {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--ink-muted);
 }
 
 .media-item__title {
-  font-size: 15px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1182,8 +1232,8 @@ select.input {
   color: var(--toast-ink);
   padding: 10px 18px;
   border-radius: var(--radius);
-  font-size: 15px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 500;
   z-index: 1000;
   max-width: min(92vw, 480px);
   text-align: center;
@@ -1194,7 +1244,7 @@ select.input {
   color: var(--toast-error-ink);
   outline: 2px solid var(--toast-error-ink);
   outline-offset: -4px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 /* --------------------------------------------------------------------------
@@ -1296,7 +1346,7 @@ select.input {
     background: transparent;
     border-bottom-color: var(--ink);
     color: var(--ink);
-    font-weight: 700;
+    font-weight: 600;
   }
 }
 
