@@ -1,6 +1,6 @@
 /** Главный контроллер Telegram Mini App: темы, состояние, надёжное автосохранение, превью и публикация. */
 
-import { api } from "./api.js?v=4";
+import { api } from "./api.js?v=5";
 import {
   BLOCK_CATALOG,
   CODE_LANGUAGES,
@@ -8,7 +8,7 @@ import {
   createDefaultBlock,
   getBlockLabel,
   renderSafePreviewHtml,
-} from "./blocks.js?v=4";
+} from "./blocks.js?v=5";
 
 const tg = window.Telegram?.WebApp;
 
