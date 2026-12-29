@@ -1,4 +1,4 @@
-"""Точка входа: FastAPI + Supabase (Postgres/Storage) + Bot + опциональный Render relay."""
+"""Точка входа: FastAPI + Supabase + Bot + Render relay + фоновый keep-alive для Render."""
 
 import asyncio
 import logging
@@ -19,6 +19,7 @@ from api import create_api_app
 from bot_handlers import create_bot_router
 from config import DEFAULT_STORAGE_USER_AGENT, HEADER_PROXY_SECRET, Settings, get_settings
 from database import Database
+from keepalive import run_keepalive_loop
 from storage import create_media_storage
 from telegram_publisher import TelegramPublisher
 
@@ -121,6 +122,7 @@ def build_application() -> FastAPI:
         await db.connect()
         await storage.startup()
         polling_task: asyncio.Task[None] | None = None
+        keepalive_task: asyncio.Task[None] | None = None
         try:
             await _configure_bot_ui(bot, settings.webapp_url)
             if settings.bot_mode == "webhook":
@@ -139,14 +141,24 @@ def build_application() -> FastAPI:
                     dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
                 )
                 logger.info("Бот запущен в режиме long-polling")
+
+            if settings.render_keepalive_interval_seconds > 0:
+                keepalive_task = asyncio.create_task(
+                    run_keepalive_loop(
+                        url=settings.resolved_keepalive_url,
+                        interval_seconds=settings.render_keepalive_interval_seconds,
+                        timeout_seconds=settings.render_keepalive_timeout_seconds,
+                    )
+                )
             yield
         finally:
-            if polling_task is not None:
-                polling_task.cancel()
-                try:
-                    await polling_task
-                except asyncio.CancelledError:
-                    pass
+            for task in (keepalive_task, polling_task):
+                if task is not None:
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
             await bot.session.close()
             await storage.shutdown()
             await db.close()

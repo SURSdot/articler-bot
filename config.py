@@ -21,7 +21,6 @@ MAX_TABLE_ROWS: Final[int] = 50
 MAX_TABLE_COLS: Final[int] = 20
 MAX_IMPORT_RAW_CHARS: Final[int] = 200_000
 
-# Разрешённые схемы и атрибуты
 ALLOWED_URL_SCHEMES: Final[frozenset[str]] = frozenset({"https", "http", "mailto", "tel", "tg"})
 ALLOWED_EXTERNAL_MEDIA_SCHEMES: Final[frozenset[str]] = frozenset({"https", "http"})
 ALLOWED_BUTTON_STYLES: Final[frozenset[str]] = frozenset({"default", "primary", "success", "danger", "link"})
@@ -87,11 +86,11 @@ MIME_EXTENSION_MAP: Final[dict[str, str]] = {
     "text/plain": ".txt",
 }
 
-# HTTP-заголовки
 HEADER_INIT_DATA: Final[str] = "X-Telegram-Init-Data"
 HEADER_WEBHOOK_SECRET: Final[str] = "X-Telegram-Bot-Api-Secret-Token"
 HEADER_PROXY_SECRET: Final[str] = "X-Proxy-Secret"
 PUBLIC_HEALTH_PATH: Final[str] = "/api/health"
+DEFAULT_PROXY_HEALTH_PATH: Final[str] = "/_proxy/health"
 DEFAULT_STORAGE_USER_AGENT: Final[str] = "ArticleStudioServer/1.0"
 
 
@@ -107,26 +106,26 @@ class Settings(BaseSettings):
     bot_token: str = Field(..., min_length=20)
     webapp_url: str = Field(..., min_length=8)
 
-    # Supabase PostgreSQL (Supavisor Transaction Pooler :6543 или Session Pooler :5432)
     supabase_db_url: str = Field(..., min_length=15)
     supabase_db_pool_min: int = Field(default=1, ge=1, le=20)
     supabase_db_pool_max: int = Field(default=5, ge=1, le=50)
-    # 0 обязательно для Supavisor в режиме transaction pooling (:6543)
     supabase_db_statement_cache_size: int = Field(default=0, ge=0, le=1024)
     supabase_auto_init_schema: bool = Field(default=True)
 
-    # Supabase Storage (необязательно; если заданы — загружаемые файлы хранятся в bucket)
     supabase_url: str = Field(default="")
     supabase_secret_key: str = Field(default="")
     supabase_storage_bucket: str = Field(default="article-media")
 
-    # Локальный fallback-каталог (используется, только если Supabase Storage не настроен)
     media_storage_dir: str = Field(default="data/media")
 
-    # Параметры работы через Render Node.js прокси
     proxy_shared_secret: str = Field(default="")
     telegram_api_base: str = Field(default="")
     trust_proxy_headers: bool = Field(default=True)
+
+    # Keep-alive для Render (по умолчанию 600 с = 10 мин; 0 — выключить)
+    render_keepalive_url: str = Field(default="")
+    render_keepalive_interval_seconds: int = Field(default=600, ge=0, le=3_600)
+    render_keepalive_timeout_seconds: int = Field(default=15, ge=3, le=60)
 
     bot_mode: str = Field(default="webhook")
     webhook_secret: str = Field(default="")
@@ -187,6 +186,13 @@ class Settings(BaseSettings):
         if cleaned and not cleaned.startswith(("https://", "http://")):
             raise ValueError("TELEGRAM_API_BASE должен начинаться с https:// или http://")
         return cleaned
+
+    @property
+    def resolved_keepalive_url(self) -> str:
+        explicit = self.render_keepalive_url.strip().rstrip("/")
+        if explicit:
+            return explicit
+        return f"{self.webapp_url}{DEFAULT_PROXY_HEALTH_PATH}"
 
     @property
     def use_supabase_storage(self) -> bool:
