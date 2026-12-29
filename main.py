@@ -119,7 +119,6 @@ def build_application() -> FastAPI:
     )
     dp = Dispatcher()
     publisher = TelegramPublisher(bot=bot, db=db, storage=storage, settings=settings)
-    dp.include_router(create_bot_router(settings=settings, db=db, publisher=publisher))
     emoji_service = EmojiService(bot=bot, db=db, storage=storage, settings=settings)
     dp.include_router(
         create_bot_router(
