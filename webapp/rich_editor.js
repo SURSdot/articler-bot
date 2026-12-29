@@ -1,4 +1,6 @@
-/** Визуальный inline-редактор и единое контекстное меню форматирования при выделении текста. */
+/** Визуальный inline-редактор, контекстное меню выделения и атомарная вставка <tg-emoji>. */
+
+import { getEmojiPreview } from "./emoji_picker.js?v=12";
 
 const FORMAT_ITEMS = [
   { key: "b", label: "B", title: "Жирный (Ctrl+B)", aliases: ["b", "strong"] },
@@ -39,6 +41,7 @@ const SKIPPED_PASTE_TAGS = new Set(["script", "style", "noscript", "template", "
 const BLOCK_BREAK_TAGS = new Set(["div", "p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "blockquote"]);
 const ALLOWED_URL_SCHEMES = new Set(["https:", "http:", "mailto:", "tel:", "tg:"]);
 const ANCHOR_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const EMOJI_ID_RE = /^\d{1,25}$/;
 const MENU_MARGIN_PX = 8;
 const MENU_OFFSET_PX = 10;
 const SELECTION_DEBOUNCE_MS = 50;
@@ -52,6 +55,9 @@ let linkInputEl = null;
 let menuButtons = new Map();
 let activeEditor = null;
 let savedRange = null;
+let lastFocusedEditor = null;
+let lastCaretRange = null;
+let onEmojiMenuRequest = null;
 let isLinkMode = false;
 let selectionTimer = null;
 let initialized = false;
@@ -111,12 +117,14 @@ function sameInlineElementSignature(a, b) {
   const tagA = canonicalTagOf(a);
   const tagB = canonicalTagOf(b);
   if (!tagA || tagA !== tagB) return false;
+  if (tagA === "tg-emoji") return false;
   if (tagA === "a") return (a.getAttribute("href") || "") === (b.getAttribute("href") || "");
   if (tagA === "tg-time") {
-    return (a.getAttribute("unix") || "") === (b.getAttribute("unix") || "") &&
-      (a.getAttribute("format") || "") === (b.getAttribute("format") || "");
+    return (
+      (a.getAttribute("unix") || "") === (b.getAttribute("unix") || "") &&
+      (a.getAttribute("format") || "") === (b.getAttribute("format") || "")
+    );
   }
-  if (tagA === "tg-emoji") return (a.getAttribute("emoji-id") || "") === (b.getAttribute("emoji-id") || "");
   return true;
 }
 
@@ -144,26 +152,52 @@ function copySafeAttrs(fromEl, toEl, canonicalTag) {
   }
 }
 
+function buildTgEmojiNode(emojiId, fallbackEmoji) {
+  const fallback = String(fallbackEmoji || "🙂").trim() || "🙂";
+  const el = document.createElement("tg-emoji");
+  el.setAttribute("emoji-id", String(emojiId));
+  el.setAttribute("contenteditable", "false");
+  el.dataset.fallback = fallback;
+
+  const preview = getEmojiPreview(emojiId);
+  const src = preview?.thumb_url || "";
+  if (src) {
+    const img = document.createElement("img");
+    img.className = "tg-emoji-img";
+    img.src = src;
+    img.alt = fallback;
+    img.addEventListener("error", () => {
+      img.replaceWith(document.createTextNode(fallback));
+    });
+    el.appendChild(img);
+  } else {
+    el.textContent = fallback;
+  }
+  return el;
+}
+
 function normalizeInlineTree(container) {
   let child = container.firstChild;
   while (child) {
     const next = child.nextSibling;
     if (child.nodeType === Node.ELEMENT_NODE) {
       const tag = child.tagName.toLowerCase();
-      if (tag !== "br") {
-        normalizeInlineTree(child);
-        if (!child.firstChild) {
-          child.remove();
-          child = next;
-          continue;
+      if (tag === "br" || tag === "tg-emoji") {
+        child = next;
+        continue;
+      }
+      normalizeInlineTree(child);
+      if (!child.firstChild) {
+        child.remove();
+        child = next;
+        continue;
+      }
+      if (next && sameInlineElementSignature(child, next)) {
+        while (next.firstChild) {
+          child.appendChild(next.firstChild);
         }
-        if (next && sameInlineElementSignature(child, next)) {
-          while (next.firstChild) {
-            child.appendChild(next.firstChild);
-          }
-          next.remove();
-          continue;
-        }
+        next.remove();
+        continue;
       }
     }
     child = next;
@@ -172,9 +206,9 @@ function normalizeInlineTree(container) {
 }
 
 function cleanupEmptyState(root) {
-  if (!root.textContent && !root.querySelector("br:not(:only-child)")) {
-    // Одинокий служебный <br> мешает CSS :empty показывать placeholder
-    if (root.innerHTML.trim().toLowerCase() === "<br>" || root.innerHTML.trim() === "") {
+  if (!root.textContent && !root.querySelector("tg-emoji") && !root.querySelector("br:not(:only-child)")) {
+    const trimmed = root.innerHTML.trim().toLowerCase();
+    if (trimmed === "<br>" || trimmed === "") {
       root.innerHTML = "";
     }
   }
@@ -199,6 +233,15 @@ function sanitizeNodeToFragment(sourceNode, { singleLine = false } = {}) {
 
     const canonical = canonicalTagOf(child);
     if (canonical) {
+      if (canonical === "tg-emoji") {
+        const eid = (child.getAttribute("emoji-id") || "").trim();
+        if (EMOJI_ID_RE.test(eid)) {
+          const imgAlt = child.querySelector?.("img")?.getAttribute("alt") || "";
+          const fallback = (child.getAttribute("data-fallback") || imgAlt || child.textContent || "🙂").trim() || "🙂";
+          frag.appendChild(buildTgEmojiNode(eid, fallback));
+        }
+        continue;
+      }
       if (canonical === "a" && !isSafeUrl(child.getAttribute("href") || "")) {
         frag.appendChild(sanitizeNodeToFragment(child, { singleLine }));
         continue;
@@ -235,7 +278,6 @@ export function parseSafeInlineToFragment(rawHtml, { singleLine = false } = {}) 
   const root = doc.body.firstChild;
   if (!root) return document.createDocumentFragment();
   const frag = sanitizeNodeToFragment(root, { singleLine });
-  // Убираем лишние граничные <br>
   while (frag.firstChild?.nodeName?.toLowerCase() === "br") {
     frag.firstChild.remove();
   }
@@ -263,7 +305,14 @@ function serializeNode(node, { singleLine = false } = {}) {
     .join("");
 
   if (canonical) {
-    if (!inner) return "";
+    if (!inner && canonical !== "tg-emoji") return "";
+    if (canonical === "tg-emoji") {
+      const eid = (node.getAttribute("emoji-id") || "").trim();
+      if (!EMOJI_ID_RE.test(eid)) return "";
+      const imgAlt = node.querySelector?.("img")?.getAttribute("alt") || "";
+      const fallback = (node.dataset?.fallback || imgAlt || node.textContent || "🙂").trim() || "🙂";
+      return `<tg-emoji emoji-id="${eid}">${escapeHtml(fallback)}</tg-emoji>`;
+    }
     if (canonical === "a") {
       const href = (node.getAttribute("href") || "").trim();
       if (!isSafeUrl(href)) return inner;
@@ -275,11 +324,6 @@ function serializeNode(node, { singleLine = false } = {}) {
       if (!/^\d+$/.test(unix)) return inner;
       const fmtAttr = fmt ? ` format="${escapeAttr(fmt)}"` : "";
       return `<tg-time unix="${unix}"${fmtAttr}>${inner}</tg-time>`;
-    }
-    if (canonical === "tg-emoji") {
-      const eid = (node.getAttribute("emoji-id") || "").trim();
-      if (!/^\d+$/.test(eid)) return inner;
-      return `<tg-emoji emoji-id="${eid}">${inner}</tg-emoji>`;
     }
     return `<${canonical}>${inner}</${canonical}>`;
   }
@@ -295,10 +339,9 @@ export function serializeRichEditor(root, { singleLine = false } = {}) {
   const raw = Array.from(root.childNodes)
     .map((child) => serializeNode(child, { singleLine }))
     .join("");
-  const cleaned = singleLine
+  return singleLine
     ? raw.replace(/\s+/g, " ").trim()
     : raw.replace(/^(?:<br\/>)+|(?:<br\/>)+$/g, "");
-  return cleaned;
 }
 
 function getIntersectingTextNodes(root, range) {
@@ -365,14 +408,14 @@ function splitAndUnwrapElement(el, selectionRange, formatKey) {
   const midContents = midRange.extractContents();
   const beforeContents = beforeRange.extractContents();
 
-  if (beforeContents.textContent.length > 0 || beforeContents.querySelector?.("br")) {
+  if (beforeContents.textContent.length > 0 || beforeContents.querySelector?.("br, tg-emoji")) {
     const beforeWrap = document.createElement(canonical);
     copySafeAttrs(el, beforeWrap, canonical);
     beforeWrap.appendChild(beforeContents);
     frag.appendChild(beforeWrap);
   }
   frag.appendChild(midContents);
-  if (afterContents.textContent.length > 0 || afterContents.querySelector?.("br")) {
+  if (afterContents.textContent.length > 0 || afterContents.querySelector?.("br, tg-emoji")) {
     const afterWrap = document.createElement(canonical);
     copySafeAttrs(el, afterWrap, canonical);
     afterWrap.appendChild(afterContents);
@@ -383,7 +426,6 @@ function splitAndUnwrapElement(el, selectionRange, formatKey) {
 }
 
 function getBoundaryBookmark(root, range) {
-  // Считаем смещения в символах текста для точного восстановления выделения после расщепления тегов
   const preStart = document.createRange();
   preStart.selectNodeContents(root);
   preStart.setEnd(range.startContainer, range.startOffset);
@@ -441,7 +483,6 @@ function removeFormatInRange(root, range, formatKey) {
     return;
   }
 
-  // Собираем элементы, пересекающие выделение (сначала вложенные, затем внешние)
   const candidates = new Set();
   const textNodes = getIntersectingTextNodes(root, range);
   for (const tn of textNodes) {
@@ -453,7 +494,6 @@ function removeFormatInRange(root, range, formatKey) {
       cur = cur.parentNode;
     }
   }
-  // Для полностью попавших элементов сначала обрабатываем самые глубокие
   const ordered = Array.from(candidates).sort((a, b) => (a.contains(b) ? 1 : b.contains(a) ? -1 : 0));
   for (const el of ordered) {
     if (el.isConnected && range.intersectsNode(el)) {
@@ -470,7 +510,6 @@ function applyFormatInRange(root, range, formatKey, attrs = {}) {
   const contents = range.extractContents();
   wrapper.appendChild(contents);
 
-  // Удаляем дублирующие вложенные теги того же типа внутри новой обёртки
   const nestedMatches = [];
   const walker = document.createTreeWalker(wrapper, NodeFilter.SHOW_ELEMENT);
   let cur = walker.nextNode();
@@ -507,6 +546,8 @@ function applyToggle(formatKey, attrs = {}) {
   cleanupEmptyState(activeEditor);
   activeEditor.focus({ preventScroll: true });
   savedRange = restoreSelectionFromBookmark(activeEditor, bookmark);
+  lastFocusedEditor = activeEditor;
+  lastCaretRange = savedRange ? savedRange.cloneRange() : null;
   notifyEditorChange(activeEditor);
   updateMenuStateAndPosition();
 }
@@ -533,10 +574,7 @@ function ensureMenuDom() {
     btn.title = item.title;
     btn.setAttribute("aria-pressed", "false");
 
-    btn.addEventListener("mousedown", (e) => {
-      // Сохраняем выделение в contenteditable при клике по кнопке
-      e.preventDefault();
-    });
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
 
     btn.addEventListener("click", (e) => {
       e.preventDefault();
@@ -544,8 +582,7 @@ function ensureMenuDom() {
       if (!activeEditor || !savedRange || savedRange.collapsed) return;
 
       if (item.needsUrl) {
-        const active = isFormatActive(activeEditor, savedRange, "a");
-        if (active) {
+        if (isFormatActive(activeEditor, savedRange, "a")) {
           applyToggle("a");
         } else {
           enterLinkMode();
@@ -558,6 +595,24 @@ function ensureMenuDom() {
     buttonsRowEl.appendChild(btn);
     menuButtons.set(item.key, btn);
   }
+
+  const emojiBtn = document.createElement("button");
+  emojiBtn.type = "button";
+  emojiBtn.className = "selection-menu__btn";
+  emojiBtn.textContent = "Эмодзи";
+  emojiBtn.title = "Вставить кастомный эмодзи";
+  emojiBtn.addEventListener("mousedown", (e) => e.preventDefault());
+  emojiBtn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (activeEditor && savedRange) {
+      lastFocusedEditor = activeEditor;
+      lastCaretRange = savedRange.cloneRange();
+    }
+    hideSelectionMenu();
+    onEmojiMenuRequest?.();
+  });
+  buttonsRowEl.appendChild(emojiBtn);
 
   linkFormEl = document.createElement("form");
   linkFormEl.className = "selection-menu__link-form hidden";
@@ -667,7 +722,6 @@ function positionMenuForRange(range) {
 
   let top;
   if (isTouch) {
-    // На телефоне располагаем под выделением, чтобы не перекрывать системное меню «Копировать / Вставить»
     top = rect.bottom + MENU_OFFSET_PX;
     if (top + menuRect.height > vh - MENU_MARGIN_PX) {
       top = Math.max(headerBottom + MENU_MARGIN_PX, rect.top - menuRect.height - MENU_OFFSET_PX);
@@ -705,6 +759,8 @@ function updateMenuStateAndPosition() {
   ensureMenuDom();
   activeEditor = editor;
   savedRange = range.cloneRange();
+  lastFocusedEditor = editor;
+  lastCaretRange = range.cloneRange();
 
   for (const item of FORMAT_ITEMS) {
     const btn = menuButtons.get(item.key);
@@ -723,7 +779,8 @@ function scheduleMenuUpdate() {
   selectionTimer = setTimeout(updateMenuStateAndPosition, SELECTION_DEBOUNCE_MS);
 }
 
-export function initSelectionMenu() {
+export function initSelectionMenu(options = {}) {
+  onEmojiMenuRequest = options.onOpenEmojiPicker || null;
   if (initialized) return;
   initialized = true;
   ensureMenuDom();
@@ -761,6 +818,41 @@ export function initSelectionMenu() {
   }, { passive: true });
 }
 
+/** Вставляет кастомный эмодзи в последнюю сохранённую позицию курсора. */
+export function insertCustomEmojiAtCaret({ custom_emoji_id, emoji }) {
+  if (!lastFocusedEditor || !lastFocusedEditor.isConnected) return false;
+  lastFocusedEditor.focus({ preventScroll: true });
+
+  const sel = window.getSelection();
+  let range = null;
+  if (lastCaretRange && lastFocusedEditor.contains(lastCaretRange.startContainer)) {
+    range = lastCaretRange.cloneRange();
+  } else if (sel && sel.rangeCount > 0 && lastFocusedEditor.contains(sel.getRangeAt(0).startContainer)) {
+    range = sel.getRangeAt(0).cloneRange();
+  } else {
+    range = document.createRange();
+    range.selectNodeContents(lastFocusedEditor);
+    range.collapse(false);
+  }
+
+  range.deleteContents();
+  const node = buildTgEmojiNode(custom_emoji_id, emoji);
+  range.insertNode(node);
+  range.setStartAfter(node);
+  range.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(range);
+  lastCaretRange = range.cloneRange();
+
+  cleanupEmptyState(lastFocusedEditor);
+  notifyEditorChange(lastFocusedEditor);
+  return true;
+}
+
+export function setActiveRichEditor(editorEl) {
+  lastFocusedEditor = editorEl;
+}
+
 /** Создаёт contenteditable-поле с визуальной разметкой, безопасной вставкой и поддержкой контекстного меню. */
 export function makeRichEditor(value, placeholder, onInput, { singleLine = false, isDisplay = false } = {}) {
   const el = document.createElement("div");
@@ -780,8 +872,22 @@ export function makeRichEditor(value, placeholder, onInput, { singleLine = false
 
   editorCallbacks.set(el, onInput);
 
+  const rememberCaret = () => {
+    lastFocusedEditor = el;
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).startContainer)) {
+      lastCaretRange = sel.getRangeAt(0).cloneRange();
+    }
+  };
+
+  el.addEventListener("focus", rememberCaret);
+  el.addEventListener("mouseup", rememberCaret);
+  el.addEventListener("touchend", rememberCaret);
+  el.addEventListener("keyup", rememberCaret);
+
   el.addEventListener("input", () => {
     cleanupEmptyState(el);
+    rememberCaret();
     notifyEditorChange(el);
   });
 
@@ -853,6 +959,7 @@ export function makeRichEditor(value, placeholder, onInput, { singleLine = false
 
     normalizeInlineTree(el);
     cleanupEmptyState(el);
+    rememberCaret();
     notifyEditorChange(el);
   });
 

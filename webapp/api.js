@@ -65,4 +65,9 @@ export const api = {
     return request("/api/media/upload", { method: "POST", body: formData });
   },
   deleteMedia: (id) => request(`/api/media/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  listEmojiPacks: () => request("/api/emoji/packs"),
+  addEmojiPack: (url) =>
+    request("/api/emoji/packs", { method: "POST", body: JSON.stringify({ url }) }),
+  deleteEmojiPack: (shortName) =>
+    request(`/api/emoji/packs/${encodeURIComponent(shortName)}`, { method: "DELETE" }),
 };

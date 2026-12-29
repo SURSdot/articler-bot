@@ -296,6 +296,18 @@ export function renderSafePreviewHtml(richHtml, mediaList) {
     }
 
     const tag = node.tagName.toLowerCase();
+    if (tag === "tg-emoji") {
+      const eid = node.getAttribute("emoji-id") || "";
+      const info = typeof getEmojiPreviewFn === "function" ? getEmojiPreviewFn(eid) : null;
+      if (info?.thumb_url) {
+        const img = document.createElement("img");
+        img.className = "tg-emoji-img";
+        img.src = info.thumb_url;
+        img.alt = node.textContent || info.emoji || "🙂";
+        return img;
+      }
+      return document.createTextNode(node.textContent || "🙂");
+    }
     if (tag === "tg-spoiler") {
       const span = document.createElement("span");
       span.className = "spoiler-pill";

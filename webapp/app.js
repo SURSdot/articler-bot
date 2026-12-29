@@ -1,6 +1,6 @@
-/** Главный контроллер Articler: темы, фуллскрин, контекстное меню выделения, смена типа блоков, загрузка медиа и импорт. */
+/** Главный контроллер Articler: темы, фуллскрин, контекстное меню, кастомные эмодзи, смена типа блоков, медиа и импорт. */
 
-import { api } from "./api.js?v=11";
+import { api } from "./api.js?v=12";
 import {
   BLOCK_CATALOG,
   CODE_LANGUAGES,
@@ -10,8 +10,16 @@ import {
   getBlockLabel,
   isTextBlock,
   renderSafePreviewHtml,
-} from "./blocks.js?v=11";
-import { initSelectionMenu, makeRichEditor } from "./rich_editor.js?v=11";
+} from "./blocks.js?v=12";
+import {
+  closeEmojiPicker,
+  getEmojiPreview,
+  initEmojiPicker,
+  isEmojiPickerOpen,
+  setEmojiPacks,
+  toggleEmojiPicker,
+} from "./emoji_picker.js?v=12";
+import { initSelectionMenu, insertCustomEmojiAtCaret, makeRichEditor } from "./rich_editor.js?v=12";
 
 const tg = window.Telegram?.WebApp;
 
@@ -294,6 +302,10 @@ function switchView(viewName) {
   els.usageRail.classList.toggle("hidden", isArticles);
   els.saveStatus.classList.toggle("hidden", isArticles);
 
+  if (viewName !== "editor") {
+    closeEmojiPicker();
+  }
+
   Object.entries(els.views).forEach(([key, node]) => {
     node.classList.toggle("hidden", key !== viewName);
   });
@@ -325,6 +337,7 @@ function syncImportSegmentedButtons(groupEl, attrName, currentValue) {
 }
 
 function openImportModal(target = "new") {
+  closeEmojiPicker();
   state.importTarget = target === "current" && state.activeArticle ? "current" : "new";
   state.importFormat = "auto";
   state.importMode = "append";
@@ -814,7 +827,10 @@ function renderBlockBody(block, bodyEl) {
   if (t === "blockquote" || t === "expandable_blockquote" || t === "pullquote") {
     bodyEl.append(
       makeFormattedField(block.text, "Текст цитаты", (v) => (block.text = v)),
-      makeField("Автор или источник", makeFormattedField(block.credit, "Необязательно", (v) => (block.credit = v), { singleLine: true }))
+      makeField(
+        "Автор или источник",
+        makeFormattedField(block.credit, "Необязательно", (v) => (block.credit = v), { singleLine: true })
+      )
     );
     return;
   }
@@ -831,7 +847,10 @@ function renderBlockBody(block, bodyEl) {
     });
     cbLabel.append(cb, "Открыт по умолчанию");
     bodyEl.append(
-      makeField("Заголовок спойлера", makeFormattedField(block.summary, "Подробности", (v) => (block.summary = v), { singleLine: true })),
+      makeField(
+        "Заголовок спойлера",
+        makeFormattedField(block.summary, "Подробности", (v) => (block.summary = v), { singleLine: true })
+      ),
       makeFormattedField(block.text, "Скрытый текст", (v) => (block.text = v)),
       cbLabel
     );
@@ -933,7 +952,12 @@ function renderBlockBody(block, bodyEl) {
 
   if (t === "table") {
     block.rows = Array.isArray(block.rows) && block.rows.length ? block.rows : [["Колонка 1", "Колонка 2"]];
-    bodyEl.appendChild(makeField("Подпись таблицы", makeFormattedField(block.caption, "Необязательно", (v) => (block.caption = v), { singleLine: true })));
+    bodyEl.appendChild(
+      makeField(
+        "Подпись таблицы",
+        makeFormattedField(block.caption, "Необязательно", (v) => (block.caption = v), { singleLine: true })
+      )
+    );
 
     const toggles = document.createElement("div");
     toggles.className = "options-row";
@@ -1028,17 +1052,29 @@ function renderBlockBody(block, bodyEl) {
     }
 
     bodyEl.append(
-      makeField("Файл из медиатеки", makeMediaPicker(t, block.media_id, (v) => {
-        block.media_id = v;
-        if (v) block.url = "";
-        renderBlocks();
-      })),
-      makeField("Внешний HTTPS URL", makeInput(block.url, "https://...", (v) => {
-        block.url = v;
-        if (v.trim()) block.media_id = "";
-      })),
-      makeField("Подпись", makeFormattedField(block.caption, "Необязательно", (v) => (block.caption = v), { singleLine: true })),
-      makeField("Источник или автор", makeFormattedField(block.credit, "Необязательно", (v) => (block.credit = v), { singleLine: true }))
+      makeField(
+        "Файл из медиатеки",
+        makeMediaPicker(t, block.media_id, (v) => {
+          block.media_id = v;
+          if (v) block.url = "";
+          renderBlocks();
+        })
+      ),
+      makeField(
+        "Внешний HTTPS URL",
+        makeInput(block.url, "https://...", (v) => {
+          block.url = v;
+          if (v.trim()) block.media_id = "";
+        })
+      ),
+      makeField(
+        "Подпись",
+        makeFormattedField(block.caption, "Необязательно", (v) => (block.caption = v), { singleLine: true })
+      ),
+      makeField(
+        "Источник или автор",
+        makeFormattedField(block.credit, "Необязательно", (v) => (block.credit = v), { singleLine: true })
+      )
     );
     if (t === "photo" || t === "video") {
       const lbl = document.createElement("label");
@@ -1078,11 +1114,14 @@ function renderBlockBody(block, bodyEl) {
             }
           )
         ),
-        makeField("Медиатека", makeMediaPicker(itemKind, item.media_id, (v) => {
-          item.media_id = v;
-          if (v) item.url = "";
-          renderBlocks();
-        }))
+        makeField(
+          "Медиатека",
+          makeMediaPicker(itemKind, item.media_id, (v) => {
+            item.media_id = v;
+            if (v) item.url = "";
+            renderBlocks();
+          })
+        )
       );
       sub.append(
         makeInlineMediaUpload(itemKind, (uploaded) => {
@@ -1096,10 +1135,13 @@ function renderBlockBody(block, bodyEl) {
       }
       sub.append(
         row,
-        makeField("Внешний HTTPS URL", makeInput(item.url, "https://...", (v) => {
-          item.url = v;
-          if (v.trim()) item.media_id = "";
-        })),
+        makeField(
+          "Внешний HTTPS URL",
+          makeInput(item.url, "https://...", (v) => {
+            item.url = v;
+            if (v.trim()) item.media_id = "";
+          })
+        ),
         makeBtn("Убрать элемент", "btn btn--danger btn--sm", () => {
           block.items.splice(idx, 1);
           scheduleAutosave();
@@ -1114,8 +1156,14 @@ function renderBlockBody(block, bodyEl) {
         scheduleAutosave();
         renderBlocks();
       }),
-      makeField("Общая подпись", makeFormattedField(block.caption, "Необязательно", (v) => (block.caption = v), { singleLine: true })),
-      makeField("Автор", makeFormattedField(block.credit, "Необязательно", (v) => (block.credit = v), { singleLine: true }))
+      makeField(
+        "Общая подпись",
+        makeFormattedField(block.caption, "Необязательно", (v) => (block.caption = v), { singleLine: true })
+      ),
+      makeField(
+        "Автор",
+        makeFormattedField(block.credit, "Необязательно", (v) => (block.credit = v), { singleLine: true })
+      )
     );
     return;
   }
@@ -1270,6 +1318,13 @@ function renderBlocks() {
     const controls = document.createElement("div");
     controls.className = "block-row__controls";
 
+    if (isTextBlock(block.type)) {
+      const emojiBtn = makeBtn("Эмодзи", "icon-btn", toggleEmojiPicker);
+      emojiBtn.setAttribute("aria-label", "Открыть клавиатуру премиум-эмодзи");
+      emojiBtn.addEventListener("mousedown", (e) => e.preventDefault());
+      controls.appendChild(emojiBtn);
+    }
+
     const up = makeBtn("↑", "icon-btn", () => {
       if (index === 0) return;
       [blocks[index - 1], blocks[index]] = [blocks[index], blocks[index - 1]];
@@ -1307,6 +1362,16 @@ function renderBlocks() {
 }
 
 function renderPalette() {
+  // Добавляем кнопку открытия пикера эмодзи прямо в верхний блок палитры
+  const importBox = els.btnOpenImportEditor?.closest(".palette-import-box");
+  if (importBox && !document.getElementById("btn-open-emoji-palette")) {
+    const emojiPaletteBtn = makeBtn("Премиум-эмодзи", "btn btn--secondary palette-import-btn", toggleEmojiPicker);
+    emojiPaletteBtn.id = "btn-open-emoji-palette";
+    emojiPaletteBtn.style.marginTop = "8px";
+    emojiPaletteBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    importBox.appendChild(emojiPaletteBtn);
+  }
+
   els.blockPalette.innerHTML = "";
   for (const item of BLOCK_CATALOG) {
     const btn = makeBtn(item.label, "palette-btn", () => {
@@ -1359,12 +1424,20 @@ async function refreshPreview() {
       els.previewMetrics.appendChild(box);
     });
 
-    if (res.warnings?.length) {
-      els.previewWarnings.textContent = res.warnings.join(" ");
+    const warnings = [...(res.warnings || [])];
+    const isPublished = Boolean(state.activeArticle.published_channel_id && state.activeArticle.published_message_id);
+    if (isPublished && res.html.includes("<tg-emoji")) {
+      warnings.push(
+        "Внимание: при обновлении опубликованного rich-поста с custom emoji Telegram может заменить их на обычные (ошибка Bot API #865). При необходимости отправьте статью как новый пост."
+      );
+    }
+
+    if (warnings.length) {
+      els.previewWarnings.textContent = warnings.join(" ");
       els.previewWarnings.classList.remove("hidden");
     }
 
-    els.previewSurface.appendChild(renderSafePreviewHtml(res.html, state.media));
+    els.previewSurface.appendChild(renderSafePreviewHtml(res.html, state.media, getEmojiPreview));
     els.compiledHtmlView.textContent = res.html;
   } catch (err) {
     els.previewWarnings.textContent = err.message;
@@ -1698,6 +1771,10 @@ function bindEvents() {
 
   if (tg?.BackButton) {
     tg.BackButton.onClick(async () => {
+      if (isEmojiPickerOpen()) {
+        closeEmojiPicker();
+        return;
+      }
       if (!els.importModal.classList.contains("hidden")) {
         closeImportModal();
         return;
@@ -1713,7 +1790,24 @@ function bindEvents() {
 
 async function bootstrap() {
   initTheme();
-  initSelectionMenu();
+  initSelectionMenu({ onOpenEmojiPicker: toggleEmojiPicker });
+  initEmojiPicker({
+    onSelect: (emojiItem) => {
+      if (!insertCustomEmojiAtCaret(emojiItem)) {
+        showToast("Поставьте курсор в текстовый блок", true);
+        return;
+      }
+      haptic("light");
+    },
+    onPacksChanged: (_packs, msg) => {
+      if (msg) showToast(msg);
+      if (state.activeArticle && state.activeTab === "editor" && !state.savePromise) {
+        renderBlocks();
+      } else if (state.activeTab === "preview") {
+        refreshPreview();
+      }
+    },
+  });
 
   if (tg) {
     tg.ready();
@@ -1733,17 +1827,22 @@ async function bootstrap() {
   bindEvents();
 
   try {
-    const [meRes, articlesRes, channelsRes, mediaRes] = await Promise.all([
+    const [meRes, articlesRes, channelsRes, mediaRes, emojiRes] = await Promise.all([
       api.getMe(),
       api.listArticles(),
       api.listChannels(),
       api.listMedia(),
+      api.listEmojiPacks().catch((err) => {
+        console.warn("Не удалось загрузить паки эмодзи:", err);
+        return { items: [] };
+      }),
     ]);
     state.user = meRes.user;
     state.limits = meRes.limits;
     state.articles = articlesRes.items;
     state.channels = channelsRes.items;
     state.media = mediaRes.items;
+    setEmojiPacks(emojiRes.items || []);
     renderArticlesList();
     updateUsagePill();
     switchView("articles");

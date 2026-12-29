@@ -57,9 +57,47 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     CREATE INDEX IF NOT EXISTS idx_media_user_created
         ON public.media_assets (user_id, created_at DESC)
     """,
+    """
+    CREATE TABLE IF NOT EXISTS public.custom_emoji_packs (
+        user_id BIGINT NOT NULL,
+        short_name TEXT NOT NULL,
+        title TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (user_id, short_name)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_emoji_packs_user_created
+        ON public.custom_emoji_packs (user_id, created_at DESC)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS public.custom_emoji_items (
+        pack_short_name TEXT NOT NULL,
+        custom_emoji_id TEXT NOT NULL,
+        emoji TEXT NOT NULL DEFAULT '🙂',
+        position INTEGER NOT NULL DEFAULT 0,
+        thumbnail_file_id TEXT,
+        sticker_file_id TEXT,
+        is_animated BOOLEAN NOT NULL DEFAULT FALSE,
+        is_video BOOLEAN NOT NULL DEFAULT FALSE,
+        thumb_storage_key TEXT,
+        thumb_mime_type TEXT,
+        PRIMARY KEY (pack_short_name, custom_emoji_id)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_emoji_items_pack_pos
+        ON public.custom_emoji_items (pack_short_name, position ASC)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_emoji_items_custom_id
+        ON public.custom_emoji_items (custom_emoji_id)
+    """,
     "ALTER TABLE public.articles ENABLE ROW LEVEL SECURITY",
     "ALTER TABLE public.channels ENABLE ROW LEVEL SECURITY",
     "ALTER TABLE public.media_assets ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE public.custom_emoji_packs ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE public.custom_emoji_items ENABLE ROW LEVEL SECURITY",
 )
 
 LOCAL_DB_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -86,12 +124,11 @@ def _new_article_id() -> str:
 
 
 def _new_media_id() -> str:
-    # Соответствует формату Telegram InputRichMessageMedia.id: [A-Za-z0-9_-]{1,64}
     return f"m_{uuid.uuid4().hex[:20]}"
 
 
 class Database:
-    """Репозиторий статей, каналов и медиатеки в Supabase PostgreSQL."""
+    """Репозиторий статей, каналов, медиатеки и кастомных эмодзи-паков в Supabase."""
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
@@ -446,4 +483,202 @@ class Database:
                 telegram_file_id,
                 media_id,
                 user_id,
+            )
+
+    # --- Кастомные эмодзи-паки ---
+
+    async def upsert_emoji_pack(
+        self,
+        *,
+        user_id: int,
+        short_name: str,
+        title: str,
+        items: list[dict[str, Any]],
+    ) -> None:
+        now = _utc_now()
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    """
+                    INSERT INTO public.custom_emoji_packs (user_id, short_name, title, created_at)
+                    VALUES ($1, $2, $3, $4)
+                    ON CONFLICT (user_id, short_name) DO UPDATE SET
+                        title = EXCLUDED.title
+                    """,
+                    user_id,
+                    short_name,
+                    title,
+                    now,
+                )
+                # Сохраняем уже закэшированные thumb_storage_key при повторном добавлении пака
+                rows_to_insert = [
+                    (
+                        short_name,
+                        item["custom_emoji_id"],
+                        item["emoji"],
+                        item["position"],
+                        item["thumbnail_file_id"],
+                        item["sticker_file_id"],
+                        item["is_animated"],
+                        item["is_video"],
+                    )
+                    for item in items
+                ]
+                await conn.executemany(
+                    """
+                    INSERT INTO public.custom_emoji_items (
+                        pack_short_name, custom_emoji_id, emoji, position,
+                        thumbnail_file_id, sticker_file_id, is_animated, is_video
+                    )
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                    ON CONFLICT (pack_short_name, custom_emoji_id) DO UPDATE SET
+                        emoji = EXCLUDED.emoji,
+                        position = EXCLUDED.position,
+                        thumbnail_file_id = EXCLUDED.thumbnail_file_id,
+                        sticker_file_id = EXCLUDED.sticker_file_id,
+                        is_animated = EXCLUDED.is_animated,
+                        is_video = EXCLUDED.is_video
+                    """,
+                    rows_to_insert,
+                )
+                current_ids = [item["custom_emoji_id"] for item in items]
+                await conn.execute(
+                    """
+                    DELETE FROM public.custom_emoji_items
+                    WHERE pack_short_name = $1 AND NOT (custom_emoji_id = ANY($2::text[]))
+                    """,
+                    short_name,
+                    current_ids,
+                )
+
+    async def list_emoji_packs_meta(self, user_id: int) -> list[dict[str, Any]]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT short_name, title, created_at
+                FROM public.custom_emoji_packs
+                WHERE user_id = $1
+                ORDER BY created_at DESC
+                """,
+                user_id,
+            )
+        return [
+            {
+                "short_name": row["short_name"],
+                "title": row["title"],
+                "created_at": _to_iso(row["created_at"]),
+            }
+            for row in rows
+        ]
+
+    async def list_emoji_packs_with_items(self, user_id: int) -> list[dict[str, Any]]:
+        async with self.pool.acquire() as conn:
+            pack_rows = await conn.fetch(
+                """
+                SELECT short_name, title, created_at
+                FROM public.custom_emoji_packs
+                WHERE user_id = $1
+                ORDER BY created_at DESC
+                """,
+                user_id,
+            )
+            if not pack_rows:
+                return []
+            pack_names = [row["short_name"] for row in pack_rows]
+            item_rows = await conn.fetch(
+                """
+                SELECT pack_short_name, custom_emoji_id, emoji, position,
+                       thumbnail_file_id, is_animated, is_video
+                FROM public.custom_emoji_items
+                WHERE pack_short_name = ANY($1::text[])
+                ORDER BY position ASC
+                """,
+                pack_names,
+            )
+
+        items_by_pack: dict[str, list[dict[str, Any]]] = {name: [] for name in pack_names}
+        for row in item_rows:
+            has_static_preview = bool(row["thumbnail_file_id"]) or (not row["is_animated"] and not row["is_video"])
+            items_by_pack[row["pack_short_name"]].append(
+                {
+                    "custom_emoji_id": row["custom_emoji_id"],
+                    "emoji": row["emoji"],
+                    "is_animated": bool(row["is_animated"]),
+                    "is_video": bool(row["is_video"]),
+                    "has_preview": has_static_preview,
+                }
+            )
+
+        return [
+            {
+                "short_name": row["short_name"],
+                "title": row["title"],
+                "created_at": _to_iso(row["created_at"]),
+                "items": items_by_pack.get(row["short_name"], []),
+            }
+            for row in pack_rows
+        ]
+
+    async def delete_emoji_pack(self, user_id: int, short_name: str) -> list[str]:
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                deleted_name = await conn.fetchval(
+                    """
+                    DELETE FROM public.custom_emoji_packs
+                    WHERE user_id = $1 AND LOWER(short_name) = LOWER($2)
+                    RETURNING short_name
+                    """,
+                    user_id,
+                    short_name,
+                )
+                if deleted_name is None:
+                    raise NotFoundError("Пак эмодзи не найден")
+
+                remaining_refs = int(
+                    await conn.fetchval(
+                        "SELECT COUNT(*) FROM public.custom_emoji_packs WHERE short_name = $1",
+                        deleted_name,
+                    )
+                    or 0
+                )
+                if remaining_refs > 0:
+                    return []
+
+                removed_rows = await conn.fetch(
+                    """
+                    DELETE FROM public.custom_emoji_items
+                    WHERE pack_short_name = $1
+                    RETURNING thumb_storage_key
+                    """,
+                    deleted_name,
+                )
+                return [str(r["thumb_storage_key"]) for r in removed_rows if r["thumb_storage_key"]]
+
+    async def get_emoji_item_by_id(self, custom_emoji_id: str) -> dict[str, Any] | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT custom_emoji_id, emoji, thumbnail_file_id, sticker_file_id,
+                       is_animated, is_video, thumb_storage_key, thumb_mime_type
+                FROM public.custom_emoji_items
+                WHERE custom_emoji_id = $1
+                LIMIT 1
+                """,
+                custom_emoji_id,
+            )
+        if row is None:
+            return None
+        return dict(row)
+
+    async def update_emoji_thumb_cache(self, custom_emoji_id: str, storage_key: str, mime_type: str) -> None:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """
+                UPDATE public.custom_emoji_items
+                SET thumb_storage_key = $1, thumb_mime_type = $2
+                WHERE custom_emoji_id = $3
+                """,
+                storage_key,
+                mime_type,
+                custom_emoji_id,
             )

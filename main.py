@@ -22,6 +22,7 @@ from database import Database
 from keepalive import run_keepalive_loop
 from storage import create_media_storage
 from telegram_publisher import TelegramPublisher
+from emoji_service import EmojiService
 
 logging.basicConfig(
     level=logging.INFO,
@@ -91,6 +92,9 @@ async def _configure_bot_ui(bot: Bot, webapp_url: str) -> None:
             BotCommand(command="channels", description="Мои подключённые каналы"),
             BotCommand(command="connect", description="Подключить канал по @username"),
             BotCommand(command="help", description="Справка"),
+            BotCommand(command="addemoji", description="Добавить пак кастомных эмодзи"),
+            BotCommand(command="emojis", description="Мои паки эмодзи"),
+            BotCommand(command="delemoji", description="Удалить пак эмодзи"),
         ]
     )
     await bot.set_chat_menu_button(
@@ -116,6 +120,15 @@ def build_application() -> FastAPI:
     dp = Dispatcher()
     publisher = TelegramPublisher(bot=bot, db=db, storage=storage, settings=settings)
     dp.include_router(create_bot_router(settings=settings, db=db, publisher=publisher))
+    emoji_service = EmojiService(bot=bot, db=db, storage=storage, settings=settings)
+    dp.include_router(
+        create_bot_router(
+            settings=settings,
+            db=db,
+            publisher=publisher,
+            emoji_service=emoji_service,
+        )
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -172,6 +185,7 @@ def build_application() -> FastAPI:
         dp=dp,
         publisher=publisher,
         lifespan=lifespan,
+        emoji_service=emoji_service,
     )
 
 

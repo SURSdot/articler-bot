@@ -28,6 +28,7 @@ from config import (
     RICH_MESSAGE_MAX_CHARS,
     RICH_MESSAGE_MAX_MEDIA,
     WEBAPP_DIR,
+    EMOJI_THUMB_CACHE_TTL_SECONDS,
     Settings,
 )
 from database import Database
@@ -36,6 +37,7 @@ from importer import parse_markup_to_blocks
 from security import TelegramUser, create_media_access_token, validate_init_data, verify_media_access_token
 from storage import MediaStorage
 from telegram_publisher import TelegramPublisher
+from emoji_service import EmojiService
 
 # Корректные MIME-типы шрифтов для Linux-контейнера HF Spaces
 mimetypes.add_type("font/otf", ".otf")
@@ -88,6 +90,9 @@ class ChannelConnectPayload(BaseModel):
 class CompilePayload(BaseModel):
     target: str = Field(default="channel", pattern="^(private|channel)$")
 
+class EmojiPackAddPayload(BaseModel):
+    url: str = Field(..., min_length=1, max_length=200)
+
 
 def _safe_disposition_name(raw_name: str) -> str:
     cleaned = SAFE_FILENAME_PATTERN.sub("_", raw_name).strip("._")
@@ -103,6 +108,7 @@ def create_api_app(
     dp: Dispatcher,
     publisher: TelegramPublisher,
     lifespan: Any = None,
+    emoji_service: EmojiService,
 ) -> FastAPI:
     """Собирает FastAPI-приложение с API и статикой Mini App на одном origin."""
     app = FastAPI(title="Articler API", version="1.1.0", lifespan=lifespan)
@@ -493,6 +499,74 @@ def create_api_app(
             update = Update.model_validate(raw_update, context={"bot": bot})
             await dp.feed_update(bot, update)
             return {"ok": True}
+
+    # --- Кастомные эмодзи-паки ---
+
+    def _serialize_emoji_packs(packs: list[dict[str, Any]], user_id: int) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        for pack in packs:
+            serialized_items: list[dict[str, Any]] = []
+            for item in pack["items"]:
+                eid = item["custom_emoji_id"]
+                thumb_url = None
+                if item.get("has_preview"):
+                    token = create_media_access_token(
+                        f"emoji_{eid}",
+                        user_id,
+                        settings.bot_token,
+                        ttl_seconds=EMOJI_THUMB_CACHE_TTL_SECONDS,
+                    )
+                    thumb_url = f"/api/emoji/thumb/{eid}?token={token}"
+                serialized_items.append(
+                    {
+                        "custom_emoji_id": eid,
+                        "emoji": item["emoji"],
+                        "is_animated": item["is_animated"],
+                        "is_video": item["is_video"],
+                        "thumb_url": thumb_url,
+                    }
+                )
+            result.append(
+                {
+                    "short_name": pack["short_name"],
+                    "title": pack["title"],
+                    "created_at": pack["created_at"],
+                    "items": serialized_items,
+                }
+            )
+        return result
+
+    @app.get("/api/emoji/packs")
+    async def list_emoji_packs(user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        packs = await emoji_service.list_packs(user.id)
+        return {"ok": True, "items": _serialize_emoji_packs(packs, user.id)}
+
+    @app.post("/api/emoji/packs")
+    async def add_emoji_pack(
+        payload: EmojiPackAddPayload,
+        user: TelegramUser = Depends(current_user),
+    ) -> dict[str, Any]:
+        added = await emoji_service.add_pack(user.id, payload.url)
+        packs = await emoji_service.list_packs(user.id)
+        return {"ok": True, "added": added, "items": _serialize_emoji_packs(packs, user.id)}
+
+    @app.delete("/api/emoji/packs/{short_name}")
+    async def delete_emoji_pack(
+        short_name: str,
+        user: TelegramUser = Depends(current_user),
+    ) -> dict[str, Any]:
+        await emoji_service.delete_pack(user.id, short_name)
+        return {"ok": True}
+
+    @app.get("/api/emoji/thumb/{custom_emoji_id}")
+    async def serve_emoji_thumb(custom_emoji_id: str, token: str = Query(default="")) -> Response:
+        verify_media_access_token(token, f"emoji_{custom_emoji_id}", settings.bot_token)
+        content, mime_type = await emoji_service.get_thumbnail(custom_emoji_id)
+        return Response(
+            content=content,
+            media_type=mime_type,
+            headers={"Cache-Control": f"private, max-age={EMOJI_THUMB_CACHE_TTL_SECONDS}"},
+        )
 
     # --- Статика Mini App на том же origin ---
 

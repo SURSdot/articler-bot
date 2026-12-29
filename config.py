@@ -20,6 +20,9 @@ MAX_BUTTONS_PER_ROW: Final[int] = 8
 MAX_TABLE_ROWS: Final[int] = 50
 MAX_TABLE_COLS: Final[int] = 20
 MAX_IMPORT_RAW_CHARS: Final[int] = 200_000
+MAX_EMOJI_PACKS_PER_USER: Final[int] = 20
+MAX_EMOJI_ITEMS_PER_PACK: Final[int] = 200
+EMOJI_THUMB_CACHE_TTL_SECONDS: Final[int] = 86_400
 
 ALLOWED_URL_SCHEMES: Final[frozenset[str]] = frozenset({"https", "http", "mailto", "tel", "tg"})
 ALLOWED_EXTERNAL_MEDIA_SCHEMES: Final[frozenset[str]] = frozenset({"https", "http"})
