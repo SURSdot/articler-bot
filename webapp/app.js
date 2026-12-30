@@ -1,6 +1,6 @@
 /** Главный контроллер Articler: темы, фуллскрин, контекстное меню, кастомные эмодзи, смена типа блоков, медиа и импорт. */
 
-import { api } from "./api.js?v=12";
+import { api } from "./api.js?v=13";
 import {
   BLOCK_CATALOG,
   CODE_LANGUAGES,
@@ -10,7 +10,7 @@ import {
   getBlockLabel,
   isTextBlock,
   renderSafePreviewHtml,
-} from "./blocks.js?v=12";
+} from "./blocks.js?v=13";
 import {
   closeEmojiPicker,
   getEmojiPreview,
@@ -18,8 +18,8 @@ import {
   isEmojiPickerOpen,
   setEmojiPacks,
   toggleEmojiPicker,
-} from "./emoji_picker.js?v=12";
-import { initSelectionMenu, insertCustomEmojiAtCaret, makeRichEditor } from "./rich_editor.js?v=12";
+} from "./emoji_picker.js?v=13";
+import { initSelectionMenu, insertCustomEmojiAtCaret, makeRichEditor } from "./rich_editor.js?v=13";
 
 const tg = window.Telegram?.WebApp;
 

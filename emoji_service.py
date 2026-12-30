@@ -107,6 +107,7 @@ class EmojiService:
                     "sticker_file_id": sticker.file_id,
                     "is_animated": bool(sticker.is_animated),
                     "is_video": bool(sticker.is_video),
+                    "needs_repainting": bool(getattr(sticker, "needs_repainting", False)),
                 }
             )
 
@@ -157,7 +158,6 @@ class EmojiService:
             except NotFoundError:
                 pass
 
-        # Выбираем статичный источник миниатюры (tgs/webm без thumbnail не отдаём как <img>)
         file_id_to_fetch = item.get("thumbnail_file_id")
         if not file_id_to_fetch and not item.get("is_animated") and not item.get("is_video"):
             file_id_to_fetch = item.get("sticker_file_id")

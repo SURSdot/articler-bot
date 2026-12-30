@@ -1,6 +1,6 @@
-/** Визуальный inline-редактор, контекстное меню выделения и атомарная вставка <tg-emoji>. */
+/** Визуальный inline-редактор, контекстное меню выделения и адаптивный рендер <tg-emoji>. */
 
-import { getEmojiPreview } from "./emoji_picker.js?v=12";
+import { applyEmojiContrast, getEmojiPreview } from "./emoji_picker.js?v=13";
 
 const FORMAT_ITEMS = [
   { key: "b", label: "B", title: "Жирный (Ctrl+B)", aliases: ["b", "strong"] },
@@ -164,10 +164,14 @@ function buildTgEmojiNode(emojiId, fallbackEmoji) {
   if (src) {
     const img = document.createElement("img");
     img.className = "tg-emoji-img";
-    img.src = src;
     img.alt = fallback;
     img.addEventListener("error", () => {
       img.replaceWith(document.createTextNode(fallback));
+    });
+    img.src = src;
+    applyEmojiContrast(img, {
+      needsRepainting: Boolean(preview?.needs_repainting),
+      thumbUrl: src,
     });
     el.appendChild(img);
   } else {

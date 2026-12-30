@@ -1,5 +1,7 @@
 /** Каталог блоков статьи, конвертер типов текстовых блоков и безопасный предпросмотр. */
 
+import { applyEmojiContrast } from "./emoji_picker.js?v=13";
+
 export const BLOCK_CATALOG = [
   { type: "heading", label: "Заголовок" },
   { type: "paragraph", label: "Абзац" },
@@ -25,7 +27,6 @@ export const BLOCK_CATALOG = [
   { type: "footer", label: "Подвал" },
 ];
 
-/** Типы текстовых блоков, между которыми можно переключаться без потери текста. */
 export const TEXT_BLOCK_TYPES = [
   "heading",
   "paragraph",
@@ -61,18 +62,6 @@ export const CODE_LANGUAGES = [
   "java",
   "kotlin",
   "swift",
-];
-
-export const INLINE_TOOLS = [
-  { label: "B", open: "<b>", close: "</b>", title: "Жирный" },
-  { label: "I", open: "<i>", close: "</i>", title: "Курсив" },
-  { label: "U", open: "<u>", close: "</u>", title: "Подчёркнутый" },
-  { label: "S", open: "<s>", close: "</s>", title: "Зачёркнутый" },
-  { label: "Code", open: "<code>", close: "</code>", title: "Инлайн-код" },
-  { label: "Mark", open: "<mark>", close: "</mark>", title: "Выделение" },
-  { label: "Spoiler", open: "<tg-spoiler>", close: "</tg-spoiler>", title: "Спойлер" },
-  { label: "Link", open: '<a href="https://">', close: "</a>", title: "Ссылка" },
-  { label: "Math", open: "<tg-math>", close: "</tg-math>", title: "Формула" },
 ];
 
 export function getBlockLabel(type) {
@@ -174,10 +163,7 @@ function extractTextLinesFromBlock(block) {
   return splitTextToLines(block.text);
 }
 
-/**
- * Конвертирует текстовый блок в другой текстовый тип с сохранением содержимого.
- * Для нетекстовых блоков возвращает исходный объект без изменений.
- */
+/** Конвертирует текстовый блок в другой текстовый тип с сохранением содержимого. */
 export function convertTextBlock(block, targetType) {
   if (!block || !isTextBlock(block.type) || !isTextBlock(targetType)) {
     return block;
@@ -200,18 +186,11 @@ export function convertTextBlock(block, targetType) {
         anchor: String(block.anchor ?? ""),
       };
     case "paragraph":
-      return {
-        type: "paragraph",
-        text: joinedMultiline,
-      };
+      return { type: "paragraph", text: joinedMultiline };
     case "blockquote":
     case "expandable_blockquote":
     case "pullquote":
-      return {
-        type: targetType,
-        text: joinedMultiline,
-        credit: preservedCredit,
-      };
+      return { type: targetType, text: joinedMultiline, credit: preservedCredit };
     case "details":
       return {
         type: "details",
@@ -220,10 +199,7 @@ export function convertTextBlock(block, targetType) {
         is_open: Boolean(block.is_open),
       };
     case "bullet_list":
-      return {
-        type: "bullet_list",
-        items: lines,
-      };
+      return { type: "bullet_list", items: lines };
     case "ordered_list":
       return {
         type: "ordered_list",
@@ -241,10 +217,7 @@ export function convertTextBlock(block, targetType) {
             : lines.map((text) => ({ text, checked: false })),
       };
     case "footer":
-      return {
-        type: "footer",
-        text: joinedMultiline,
-      };
+      return { type: "footer", text: joinedMultiline };
     default:
       return block;
   }
@@ -259,7 +232,7 @@ export function escapeHtml(str) {
 }
 
 /** Превращает серверный Rich HTML в безопасный HTML для предпросмотра внутри Mini App. */
-export function renderSafePreviewHtml(richHtml, mediaList) {
+export function renderSafePreviewHtml(richHtml, mediaList, getEmojiPreviewFn = null) {
   const mediaById = new Map(mediaList.map((m) => [m.id, m]));
   const doc = new DOMParser().parseFromString(`<div>${richHtml || ""}</div>`, "text/html");
   const root = doc.body.firstChild;
@@ -302,8 +275,12 @@ export function renderSafePreviewHtml(richHtml, mediaList) {
       if (info?.thumb_url) {
         const img = document.createElement("img");
         img.className = "tg-emoji-img";
-        img.src = info.thumb_url;
         img.alt = node.textContent || info.emoji || "🙂";
+        img.src = info.thumb_url;
+        applyEmojiContrast(img, {
+          needsRepainting: Boolean(info.needs_repainting),
+          thumbUrl: info.thumb_url,
+        });
         return img;
       }
       return document.createTextNode(node.textContent || "🙂");

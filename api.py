@@ -1,4 +1,4 @@
-"""FastAPI REST API, импорт разметки, Supabase Storage/Postgres, X-Proxy-Secret и раздача Mini App."""
+"""FastAPI REST API, импорт разметки, кастомные эмодзи, Supabase Storage/Postgres и раздача Mini App."""
 
 import hmac
 import logging
@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from config import (
     ALLOWED_UPLOAD_MIME_TYPES,
+    EMOJI_THUMB_CACHE_TTL_SECONDS,
     HEADER_INIT_DATA,
     HEADER_PROXY_SECRET,
     HEADER_WEBHOOK_SECRET,
@@ -28,18 +29,16 @@ from config import (
     RICH_MESSAGE_MAX_CHARS,
     RICH_MESSAGE_MAX_MEDIA,
     WEBAPP_DIR,
-    EMOJI_THUMB_CACHE_TTL_SECONDS,
     Settings,
 )
 from database import Database
+from emoji_service import EmojiService
 from exceptions import AppError, AuthenticationError, ValidationError
 from importer import parse_markup_to_blocks
 from security import TelegramUser, create_media_access_token, validate_init_data, verify_media_access_token
 from storage import MediaStorage
 from telegram_publisher import TelegramPublisher
-from emoji_service import EmojiService
 
-# Корректные MIME-типы шрифтов для Linux-контейнера HF Spaces
 mimetypes.add_type("font/otf", ".otf")
 mimetypes.add_type("font/woff2", ".woff2")
 
@@ -76,6 +75,10 @@ class ArticleImportIntoPayload(BaseModel):
     mode: str = Field(default="append", pattern="^(append|replace)$")
 
 
+class EmojiPackAddPayload(BaseModel):
+    url: str = Field(..., min_length=1, max_length=200)
+
+
 class PublishPayload(BaseModel):
     mode: str = Field(default="new", pattern="^(new|update)$")
     channel_id: int | None = None
@@ -89,9 +92,6 @@ class ChannelConnectPayload(BaseModel):
 
 class CompilePayload(BaseModel):
     target: str = Field(default="channel", pattern="^(private|channel)$")
-
-class EmojiPackAddPayload(BaseModel):
-    url: str = Field(..., min_length=1, max_length=200)
 
 
 def _safe_disposition_name(raw_name: str) -> str:
@@ -107,11 +107,11 @@ def create_api_app(
     bot: Bot,
     dp: Dispatcher,
     publisher: TelegramPublisher,
-    lifespan: Any = None,
     emoji_service: EmojiService,
+    lifespan: Any = None,
 ) -> FastAPI:
     """Собирает FastAPI-приложение с API и статикой Mini App на одном origin."""
-    app = FastAPI(title="Articler API", version="1.1.0", lifespan=lifespan)
+    app = FastAPI(title="Articler API", version="1.2.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def proxy_auth_middleware(request: Request, call_next: Any) -> Any:
@@ -149,8 +149,6 @@ def create_api_app(
         allow_headers=[HEADER_INIT_DATA, HEADER_PROXY_SECRET, "Content-Type"],
     )
 
-    # --- Централизованная обработка ошибок ---
-
     @app.exception_handler(AppError)
     async def handle_app_error(_: Request, exc: AppError) -> JSONResponse:
         return JSONResponse(
@@ -177,8 +175,6 @@ def create_api_app(
             status_code=500,
             content={"ok": False, "error": "internal_error", "message": "Внутренняя ошибка сервера"},
         )
-
-    # --- Зависимость авторизации ---
 
     async def current_user(
         init_data: str = Header(default="", alias=HEADER_INIT_DATA),
@@ -211,6 +207,41 @@ def create_api_app(
             "preview_url": preview_url,
             "created_at": item["created_at"],
         }
+
+    def _serialize_emoji_packs(packs: list[dict[str, Any]], user_id: int) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        for pack in packs:
+            serialized_items: list[dict[str, Any]] = []
+            for item in pack["items"]:
+                eid = item["custom_emoji_id"]
+                thumb_url = None
+                if item.get("has_preview"):
+                    token = create_media_access_token(
+                        f"emoji_{eid}",
+                        user_id,
+                        settings.bot_token,
+                        ttl_seconds=EMOJI_THUMB_CACHE_TTL_SECONDS,
+                    )
+                    thumb_url = f"/api/emoji/thumb/{eid}?token={token}"
+                serialized_items.append(
+                    {
+                        "custom_emoji_id": eid,
+                        "emoji": item["emoji"],
+                        "is_animated": item["is_animated"],
+                        "is_video": item["is_video"],
+                        "needs_repainting": bool(item.get("needs_repainting", False)),
+                        "thumb_url": thumb_url,
+                    }
+                )
+            result.append(
+                {
+                    "short_name": pack["short_name"],
+                    "title": pack["title"],
+                    "created_at": pack["created_at"],
+                    "items": serialized_items,
+                }
+            )
+        return result
 
     # --- Системные эндпоинты ---
 
@@ -485,56 +516,7 @@ def create_api_app(
             await storage.delete(str(storage_key))
         return {"ok": True}
 
-    # --- Webhook (в BOT_MODE=webhook) ---
-
-    if settings.bot_mode == "webhook":
-        @app.post(settings.webhook_path)
-        async def telegram_webhook(
-            request: Request,
-            secret_header: str = Header(default="", alias=HEADER_WEBHOOK_SECRET),
-        ) -> dict[str, bool]:
-            if not settings.webhook_secret or not hmac.compare_digest(secret_header, settings.webhook_secret):
-                raise AuthenticationError("Неверный секрет webhook")
-            raw_update = await request.json()
-            update = Update.model_validate(raw_update, context={"bot": bot})
-            await dp.feed_update(bot, update)
-            return {"ok": True}
-
     # --- Кастомные эмодзи-паки ---
-
-    def _serialize_emoji_packs(packs: list[dict[str, Any]], user_id: int) -> list[dict[str, Any]]:
-        result: list[dict[str, Any]] = []
-        for pack in packs:
-            serialized_items: list[dict[str, Any]] = []
-            for item in pack["items"]:
-                eid = item["custom_emoji_id"]
-                thumb_url = None
-                if item.get("has_preview"):
-                    token = create_media_access_token(
-                        f"emoji_{eid}",
-                        user_id,
-                        settings.bot_token,
-                        ttl_seconds=EMOJI_THUMB_CACHE_TTL_SECONDS,
-                    )
-                    thumb_url = f"/api/emoji/thumb/{eid}?token={token}"
-                serialized_items.append(
-                    {
-                        "custom_emoji_id": eid,
-                        "emoji": item["emoji"],
-                        "is_animated": item["is_animated"],
-                        "is_video": item["is_video"],
-                        "thumb_url": thumb_url,
-                    }
-                )
-            result.append(
-                {
-                    "short_name": pack["short_name"],
-                    "title": pack["title"],
-                    "created_at": pack["created_at"],
-                    "items": serialized_items,
-                }
-            )
-        return result
 
     @app.get("/api/emoji/packs")
     async def list_emoji_packs(user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
@@ -568,7 +550,20 @@ def create_api_app(
             headers={"Cache-Control": f"private, max-age={EMOJI_THUMB_CACHE_TTL_SECONDS}"},
         )
 
-    # --- Статика Mini App на том же origin ---
+    # --- Webhook ---
+
+    if settings.bot_mode == "webhook":
+        @app.post(settings.webhook_path)
+        async def telegram_webhook(
+            request: Request,
+            secret_header: str = Header(default="", alias=HEADER_WEBHOOK_SECRET),
+        ) -> dict[str, bool]:
+            if not settings.webhook_secret or not hmac.compare_digest(secret_header, settings.webhook_secret):
+                raise AuthenticationError("Неверный секрет webhook")
+            raw_update = await request.json()
+            update = Update.model_validate(raw_update, context={"bot": bot})
+            await dp.feed_update(bot, update)
+            return {"ok": True}
 
     if WEBAPP_DIR.is_dir():
         app.mount("/", StaticFiles(directory=str(WEBAPP_DIR), html=True), name="webapp")

@@ -80,10 +80,15 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         sticker_file_id TEXT,
         is_animated BOOLEAN NOT NULL DEFAULT FALSE,
         is_video BOOLEAN NOT NULL DEFAULT FALSE,
+        needs_repainting BOOLEAN NOT NULL DEFAULT FALSE,
         thumb_storage_key TEXT,
         thumb_mime_type TEXT,
         PRIMARY KEY (pack_short_name, custom_emoji_id)
     )
+    """,
+    """
+    ALTER TABLE public.custom_emoji_items
+        ADD COLUMN IF NOT EXISTS needs_repainting BOOLEAN NOT NULL DEFAULT FALSE
     """,
     """
     CREATE INDEX IF NOT EXISTS idx_emoji_items_pack_pos
@@ -510,7 +515,6 @@ class Database:
                     title,
                     now,
                 )
-                # Сохраняем уже закэшированные thumb_storage_key при повторном добавлении пака
                 rows_to_insert = [
                     (
                         short_name,
@@ -521,6 +525,7 @@ class Database:
                         item["sticker_file_id"],
                         item["is_animated"],
                         item["is_video"],
+                        bool(item.get("needs_repainting", False)),
                     )
                     for item in items
                 ]
@@ -528,16 +533,17 @@ class Database:
                     """
                     INSERT INTO public.custom_emoji_items (
                         pack_short_name, custom_emoji_id, emoji, position,
-                        thumbnail_file_id, sticker_file_id, is_animated, is_video
+                        thumbnail_file_id, sticker_file_id, is_animated, is_video, needs_repainting
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                     ON CONFLICT (pack_short_name, custom_emoji_id) DO UPDATE SET
                         emoji = EXCLUDED.emoji,
                         position = EXCLUDED.position,
                         thumbnail_file_id = EXCLUDED.thumbnail_file_id,
                         sticker_file_id = EXCLUDED.sticker_file_id,
                         is_animated = EXCLUDED.is_animated,
-                        is_video = EXCLUDED.is_video
+                        is_video = EXCLUDED.is_video,
+                        needs_repainting = EXCLUDED.needs_repainting
                     """,
                     rows_to_insert,
                 )
@@ -588,7 +594,7 @@ class Database:
             item_rows = await conn.fetch(
                 """
                 SELECT pack_short_name, custom_emoji_id, emoji, position,
-                       thumbnail_file_id, is_animated, is_video
+                       thumbnail_file_id, is_animated, is_video, needs_repainting
                 FROM public.custom_emoji_items
                 WHERE pack_short_name = ANY($1::text[])
                 ORDER BY position ASC
@@ -605,6 +611,7 @@ class Database:
                     "emoji": row["emoji"],
                     "is_animated": bool(row["is_animated"]),
                     "is_video": bool(row["is_video"]),
+                    "needs_repainting": bool(row["needs_repainting"]),
                     "has_preview": has_static_preview,
                 }
             )
@@ -659,7 +666,7 @@ class Database:
             row = await conn.fetchrow(
                 """
                 SELECT custom_emoji_id, emoji, thumbnail_file_id, sticker_file_id,
-                       is_animated, is_video, thumb_storage_key, thumb_mime_type
+                       is_animated, is_video, needs_repainting, thumb_storage_key, thumb_mime_type
                 FROM public.custom_emoji_items
                 WHERE custom_emoji_id = $1
                 LIMIT 1

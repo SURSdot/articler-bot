@@ -1,8 +1,18 @@
-/** Клавиатура-пикер кастомных эмодзи (монохром, Articulat CF) с добавлением паков по ссылке. */
+/** Клавиатура-пикер кастомных эмодзи и автоадаптация белых/адаптивных иконок под светлую и тёмную тему. */
 
-import { api } from "./api.js?v=12";
+import { api } from "./api.js?v=13";
+
+const SAMPLE_SIZE = 16;
+const ALPHA_THRESHOLD = 80;
+const BRIGHT_LUM_THRESHOLD = 210;
+const DARK_LUM_THRESHOLD = 90;
+const LOW_SAT_THRESHOLD = 32;
+const MIN_BRIGHT_RATIO = 0.85;
+const MAX_DARK_RATIO = 0.03;
 
 const emojiLookup = new Map();
+const lightIconCache = new Map();
+
 let packsState = [];
 let activePackName = "";
 let pickerEl = null;
@@ -14,6 +24,82 @@ let onSelectCallback = null;
 let onPacksChangedCallback = null;
 let initialized = false;
 
+function cacheKeyFromUrl(url) {
+  return String(url || "").split("?")[0];
+}
+
+function detectPureWhiteMonochrome(imgEl) {
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = SAMPLE_SIZE;
+    canvas.height = SAMPLE_SIZE;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return false;
+    ctx.clearRect(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
+    ctx.drawImage(imgEl, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
+    const { data } = ctx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
+
+    let opaque = 0;
+    let brightNeutral = 0;
+    let dark = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3];
+      if (a < ALPHA_THRESHOLD) continue;
+      opaque += 1;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      if (lum >= BRIGHT_LUM_THRESHOLD && sat <= LOW_SAT_THRESHOLD) {
+        brightNeutral += 1;
+      } else if (lum <= DARK_LUM_THRESHOLD) {
+        dark += 1;
+      }
+    }
+
+    if (opaque === 0) return false;
+    return dark / opaque < MAX_DARK_RATIO && brightNeutral / opaque >= MIN_BRIGHT_RATIO;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Помечает <img> эмодзи для корректного контраста в светлой и тёмной теме:
+ * - needsRepainting (официальный флаг Telegram) → data-adaptive="true"
+ * - немаркированные чисто-белые иконки → data-light-icon="true" через кэшированный анализ пикселей
+ */
+export function applyEmojiContrast(imgEl, { needsRepainting = false, thumbUrl = "" } = {}) {
+  if (!imgEl) return;
+  if (needsRepainting) {
+    imgEl.dataset.adaptive = "true";
+    return;
+  }
+
+  const key = cacheKeyFromUrl(thumbUrl || imgEl.currentSrc || imgEl.src);
+  if (key && lightIconCache.has(key)) {
+    if (lightIconCache.get(key)) {
+      imgEl.dataset.lightIcon = "true";
+    }
+    return;
+  }
+
+  const analyze = () => {
+    const isLight = detectPureWhiteMonochrome(imgEl);
+    if (key) lightIconCache.set(key, isLight);
+    if (isLight) {
+      imgEl.dataset.lightIcon = "true";
+    }
+  };
+
+  if (imgEl.complete && imgEl.naturalWidth > 0) {
+    analyze();
+  } else {
+    imgEl.addEventListener("load", analyze, { once: true });
+  }
+}
+
 export function setEmojiPacks(packs) {
   packsState = Array.isArray(packs) ? packs : [];
   emojiLookup.clear();
@@ -23,6 +109,7 @@ export function setEmojiPacks(packs) {
         custom_emoji_id: String(item.custom_emoji_id),
         emoji: item.emoji || "🙂",
         thumb_url: item.thumb_url || "",
+        needs_repainting: Boolean(item.needs_repainting),
       });
     }
   }
@@ -107,11 +194,15 @@ function renderPickerContents() {
     if (item.thumb_url) {
       const img = document.createElement("img");
       img.className = "emoji-picker__img";
-      img.src = item.thumb_url;
       img.alt = item.emoji;
       img.loading = "lazy";
       img.addEventListener("error", () => {
         img.replaceWith(document.createTextNode(item.emoji));
+      });
+      img.src = item.thumb_url;
+      applyEmojiContrast(img, {
+        needsRepainting: Boolean(item.needs_repainting),
+        thumbUrl: item.thumb_url,
       });
       btn.appendChild(img);
     } else {
@@ -124,6 +215,7 @@ function renderPickerContents() {
         custom_emoji_id: String(item.custom_emoji_id),
         emoji: item.emoji || "🙂",
         thumb_url: item.thumb_url || "",
+        needs_repainting: Boolean(item.needs_repainting),
       });
     });
 

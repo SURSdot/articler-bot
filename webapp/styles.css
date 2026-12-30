@@ -1845,6 +1845,19 @@ select.input {
   text-align: center;
 }
 
+/* Автоперекраска адаптивных и чисто-белых кастомных эмодзи по теме */
+:root[data-theme="light"] .emoji-picker__img[data-adaptive="true"],
+:root[data-theme="light"] .tg-emoji-img[data-adaptive="true"],
+:root[data-theme="light"] .emoji-picker__img[data-light-icon="true"],
+:root[data-theme="light"] .tg-emoji-img[data-light-icon="true"] {
+  filter: brightness(0);
+}
+
+:root[data-theme="dark"] .emoji-picker__img[data-adaptive="true"],
+:root[data-theme="dark"] .tg-emoji-img[data-adaptive="true"] {
+  filter: brightness(0) invert(1);
+}
+
 @media (max-width: 520px) {
   .emoji-picker {
     left: 0;
