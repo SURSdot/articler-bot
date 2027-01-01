@@ -1,4 +1,4 @@
-/** Главный контроллер Articler (Hardening: GIF/animation, фоновый update_all, online-retry, mobile-friendly). */
+/** Главный контроллер Articler (v17: календарь, настройки таймзоны/переменных, touch DnD, обложки с blur/брендом, GIF). */
 
 import { api } from "./api.js?v=13";
 import {
@@ -26,38 +26,23 @@ const SEARCH_MS = 280;
 const TOAST_MS = 3800;
 const MAX_UNDO = 40;
 const DESKTOP_PLATFORMS = new Set(["tdesktop", "macos", "web", "weba", "webk", "unigram"]);
+const WEEKDAYS_RU = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
-const MEDIA_ACCEPT = {
-  photo: "image/jpeg,image/png,image/webp",
-  video: "video/mp4,video/webm",
-  animation: "image/gif,video/mp4",
-  audio: "audio/mpeg,audio/ogg,audio/mp4,audio/x-wav",
-  document: "application/pdf,application/zip,text/plain",
-};
-const MEDIA_LABELS = {
-  photo: "Загрузить фото",
-  video: "Загрузить видео",
-  animation: "Загрузить GIF",
-  audio: "Загрузить аудио",
-  document: "Загрузить файл",
-};
-const REV_REASONS = {
-  manual: "Вручную",
-  publish: "Перед публикацией",
-  update: "Перед обновлением поста",
-  before_import_replace: "Перед заменой импортом",
-  before_restore: "Перед откатом версии",
-  before_snippet_propagate: "Перед массовой заменой сниппета",
-};
+const MEDIA_ACCEPT = { photo: "image/jpeg,image/png,image/webp", video: "video/mp4,video/webm", animation: "image/gif,video/mp4", audio: "audio/mpeg,audio/ogg,audio/mp4,audio/x-wav", document: "application/pdf,application/zip,text/plain" };
+const MEDIA_LABELS = { photo: "Загрузить фото", video: "Загрузить видео", animation: "Загрузить GIF", audio: "Загрузить аудио", document: "Загрузить файл" };
+const REV_REASONS = { manual: "Вручную", publish: "Перед публикацией", update: "Перед обновлением поста", before_import_replace: "Перед заменой импортом", before_restore: "Перед откатом версии", before_snippet_propagate: "Перед массовой заменой сниппета" };
 
+const nowDate = new Date();
 const state = {
   user: null,
+  userSettings: { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", variables: {} },
   limits: { max_chars: 32768, fold_chars: 8000, max_blocks: 500, max_media: 50, max_upload_size_mb: 20, max_import_chars: 200000, trash_retention_days: 30 },
   articles: [], articlesFilter: "all", articlesSearch: "", channels: [], media: [], snippets: [],
   activeArticle: null, activeTab: "articles", dirty: false, editVersion: 0, savedVersion: 0,
   savePromise: null, lastCompiledHtml: "", saveTimer: null, searchTimer: null, toastTimer: null,
   importTarget: "new", importFormat: "auto", importMode: "append", deliveryMode: "direct",
   templatesTab: "builtin", editingSnippet: null, coverPhotoImg: null,
+  calYear: nowDate.getFullYear(), calMonth: nowDate.getMonth(), calSelectedDay: "", calData: { scheduled: [], published: [] },
   undoStack: [], redoStack: [], dragSourceIndex: null,
 };
 
@@ -69,6 +54,7 @@ const els = {
   usageBarFill: $("usage-bar-fill"), themeToggle: $("theme-toggle"), tabs: $("tabs"),
   views: { articles: $("view-articles"), editor: $("view-editor"), preview: $("view-preview"), publish: $("view-publish"), media: $("view-media") },
   articlesFilters: $("articles-filters"), articlesSearch: $("articles-search"), articlesList: $("articles-list"),
+  btnOpenCalendar: $("btn-open-calendar"), btnOpenSettings: $("btn-open-settings"),
   btnOpenTemplatesList: $("btn-open-templates-list"), btnOpenImportList: $("btn-open-import-list"),
   btnCreateArticle: $("btn-create-article"), offlineBanner: $("offline-banner"),
   articleTitle: $("article-title"), settingRtl: $("setting-rtl"), settingSkipEntities: $("setting-skip-entities"),
@@ -84,11 +70,19 @@ const els = {
   btnSendPreview: $("btn-send-preview"), publishChannelsEmpty: $("publish-channels-empty"),
   publishChannelSelect: $("publish-channel-select"), deliveryModeGroup: $("delivery-mode-group"),
   deliveryModeHint: $("delivery-mode-hint"), optSilent: $("opt-silent"), optProtect: $("opt-protect"),
-  btnPublishNew: $("btn-publish-new"), scheduleDatetime: $("schedule-datetime"),
+  btnPublishNew: $("btn-publish-new"), scheduleDatetime: $("schedule-datetime"), scheduleTzHint: $("schedule-tz-hint"),
   btnScheduleSubmit: $("btn-schedule-submit"), btnPublishUpdateAll: $("btn-publish-update-all"),
   publicationsList: $("publications-list"), scheduledList: $("scheduled-list"),
   connectChannelInput: $("connect-channel-input"), btnConnectChannel: $("btn-connect-channel"),
   channelsList: $("channels-list"), mediaFileInput: $("media-file-input"), mediaList: $("media-list"),
+  calendarModal: $("calendar-modal"), btnCloseCalendar: $("btn-close-calendar"),
+  btnCalPrev: $("btn-cal-prev"), btnCalNext: $("btn-cal-next"), calendarMonthLabel: $("calendar-month-label"),
+  calendarTzLabel: $("calendar-tz-label"), calendarGrid: $("calendar-grid"),
+  calendarDayTitle: $("calendar-day-title"), calendarDayItems: $("calendar-day-items"),
+  settingsModal: $("settings-modal"), btnCloseSettings: $("btn-close-settings"),
+  btnCancelSettings: $("btn-cancel-settings"), btnSaveSettings: $("btn-save-settings"),
+  settingsTimezoneInput: $("settings-timezone-input"), btnDetectTimezone: $("btn-detect-timezone"),
+  settingsVarsList: $("settings-vars-list"), btnAddVariable: $("btn-add-variable"),
   importModal: $("import-modal"), importModalTitle: $("import-modal-title"),
   btnCloseImport: $("btn-close-import"), btnCancelImport: $("btn-cancel-import"), btnSubmitImport: $("btn-submit-import"),
   importFormatGroup: $("import-format-group"), importModeGroupWrap: $("import-mode-group-wrap"),
@@ -101,8 +95,9 @@ const els = {
   coverCanvas: $("cover-canvas"), coverTemplateSelect: $("cover-template-select"),
   coverSizeSelect: $("cover-size-select"), coverTitleInput: $("cover-title-input"),
   coverRubricInput: $("cover-rubric-input"), coverMetaInput: $("cover-meta-input"),
-  coverShowLogo: $("cover-show-logo"), coverPhotoWrap: $("cover-photo-wrap"),
-  coverPhotoInput: $("cover-photo-input"), btnCoverClearPhoto: $("btn-cover-clear-photo"),
+  coverBrandMode: $("cover-brand-mode"), coverBrandTextWrap: $("cover-brand-text-wrap"), coverBrandText: $("cover-brand-text"),
+  coverPhotoWrap: $("cover-photo-wrap"), coverPhotoInput: $("cover-photo-input"), btnCoverClearPhoto: $("btn-cover-clear-photo"),
+  coverBlurRange: $("cover-blur-range"), coverBlurValue: $("cover-blur-value"),
   btnCoverDownload: $("btn-cover-download"), btnCoverInsert: $("btn-cover-insert"),
   templatesModal: $("templates-modal"), btnCloseTemplates: $("btn-close-templates"),
   templatesTabGroup: $("templates-tab-group"), templatesSaveBar: $("templates-save-bar"),
@@ -137,9 +132,47 @@ function initTheme() {
 
 const haptic = (type = "light") => { try { tg?.HapticFeedback?.impactOccurred?.(type); } catch {} };
 const setStatus = (t) => { els.saveStatus.textContent = t; };
-const fmtDate = (iso) => (iso ? new Date(iso).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
+const activeTz = () => state.userSettings?.timezone || "UTC";
 const countPlain = (html) => String(html ?? "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").length;
 const isModalOpen = (el) => el && !el.classList.contains("hidden");
+
+function fmtDate(iso) {
+  if (!iso) return "";
+  try {
+    return new Date(iso).toLocaleString("ru-RU", { timeZone: activeTz(), day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return new Date(iso).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+}
+
+function dateKeyInTz(iso, timeZone = activeTz()) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(iso));
+    const m = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+    return `${m.year}-${m.month}-${m.day}`;
+  } catch {
+    return new Date(iso).toISOString().slice(0, 10);
+  }
+}
+
+/** Преобразует YYYY-MM-DDTHH:mm из заданного IANA часового пояса в UTC ISO. */
+function zonedLocalToUtcIso(localStr, timeZone) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(localStr || "");
+  if (!m) return null;
+  const targetUtcGuess = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
+  try {
+    const fmt = new Intl.DateTimeFormat("en-CA", {
+      timeZone, hour12: false, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+    });
+    const parts = Object.fromEntries(fmt.formatToParts(new Date(targetUtcGuess)).map((p) => [p.type, p.value]));
+    const hr = parts.hour === "24" ? 0 : Number(parts.hour);
+    const asUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), hr, Number(parts.minute));
+    const offsetMs = asUtc - targetUtcGuess;
+    return new Date(targetUtcGuess - offsetMs).toISOString();
+  } catch {
+    return new Date(localStr).toISOString();
+  }
+}
 
 function showToast(message, isError = false) {
   els.toast.textContent = message;
@@ -150,7 +183,7 @@ function showToast(message, isError = false) {
 }
 
 function syncBodyModalState() {
-  const anyOpen = [els.addBlockModal, els.importModal, els.revisionsModal, els.coverModal, els.templatesModal, els.snippetEditModal].some(isModalOpen);
+  const anyOpen = [els.addBlockModal, els.calendarModal, els.settingsModal, els.importModal, els.revisionsModal, els.coverModal, els.templatesModal, els.snippetEditModal].some(isModalOpen);
   document.body.classList.toggle("modal-open", anyOpen);
 }
 function syncSegmented(groupEl, attr, val) {
@@ -231,7 +264,152 @@ function switchView(viewName) {
   else if (viewName === "media") renderMediaLibrary();
 }
 
-/* --- Шторка добавления блока --- */
+/* --- Настройки профиля (таймзона + переменные) --- */
+function addVarRowToDom(key = "", value = "") {
+  const row = document.createElement("div"); row.className = "var-row";
+  const kInp = document.createElement("input"); kInp.type = "text"; kInp.className = "input"; kInp.placeholder = "имя_переменной"; kInp.value = key;
+  const vInp = document.createElement("input"); vInp.type = "text"; vInp.className = "input"; vInp.placeholder = "Значение"; vInp.value = value;
+  const del = makeBtn("✕", "icon-btn icon-btn--danger", () => row.remove());
+  row.append(kInp, vInp, del);
+  els.settingsVarsList.appendChild(row);
+}
+
+function openSettingsModal() {
+  els.settingsTimezoneInput.value = activeTz();
+  els.settingsVarsList.innerHTML = "";
+  const entries = Object.entries(state.userSettings?.variables || {});
+  if (entries.length) entries.forEach(([k, v]) => addVarRowToDom(k, v));
+  else addVarRowToDom("", "");
+  els.settingsModal.classList.remove("hidden");
+  syncBodyModalState();
+}
+function closeSettingsModal() { els.settingsModal.classList.add("hidden"); syncBodyModalState(); }
+
+async function saveSettings() {
+  const tz = els.settingsTimezoneInput.value.trim() || "UTC";
+  const vars = {};
+  for (const row of els.settingsVarsList.querySelectorAll(".var-row")) {
+    const inputs = row.querySelectorAll("input");
+    const k = inputs[0]?.value.trim();
+    const v = inputs[1]?.value ?? "";
+    if (k) vars[k] = v;
+  }
+  els.btnSaveSettings.disabled = true;
+  try {
+    const res = await api.updateSettings({ timezone: tz, variables: vars });
+    state.userSettings = res.settings;
+    els.scheduleTzHint.textContent = activeTz();
+    closeSettingsModal();
+    if (state.activeTab === "preview") refreshPreview();
+    if (isModalOpen(els.calendarModal)) loadAndRenderCalendar();
+    showToast("Настройки сохранены");
+  } catch (e) { showToast(e.message, true); }
+  finally { els.btnSaveSettings.disabled = false; }
+}
+
+/* --- Контент-календарь --- */
+async function openCalendarModal() {
+  state.calSelectedDay = dateKeyInTz(new Date().toISOString());
+  els.calendarModal.classList.remove("hidden");
+  syncBodyModalState();
+  await loadAndRenderCalendar();
+}
+function closeCalendarModal() { els.calendarModal.classList.add("hidden"); syncBodyModalState(); }
+
+async function loadAndRenderCalendar() {
+  els.calendarTzLabel.textContent = `Часовой пояс: ${activeTz()}`;
+  const monthStart = new Date(Date.UTC(state.calYear, state.calMonth, 1, 0, 0, 0));
+  const monthEnd = new Date(Date.UTC(state.calYear, state.calMonth + 1, 1, 23, 59, 59));
+  // Расширяем окно на ±1 день для корректного учёта сдвигов часовых поясов
+  const fetchStart = new Date(monthStart.getTime() - 86_400_000).toISOString();
+  const fetchEnd = new Date(monthEnd.getTime() + 86_400_000).toISOString();
+
+  const labelStr = new Date(Date.UTC(state.calYear, state.calMonth, 15)).toLocaleString("ru-RU", { month: "long", year: "numeric", timeZone: "UTC" });
+  els.calendarMonthLabel.textContent = labelStr.charAt(0).toUpperCase() + labelStr.slice(1);
+
+  try {
+    const res = await api.getCalendar(fetchStart, fetchEnd);
+    state.calData = { scheduled: res.scheduled || [], published: res.published || [] };
+  } catch (e) { showToast(e.message, true); }
+  renderCalendarGrid();
+}
+
+function renderCalendarGrid() {
+  const byDay = new Map();
+  const ensureDay = (k) => { if (!byDay.has(k)) byDay.set(k, { scheduled: [], published: [] }); return byDay.get(k); };
+  for (const s of state.calData.scheduled) ensureDay(dateKeyInTz(s.scheduled_for)).scheduled.push(s);
+  for (const p of state.calData.published) ensureDay(dateKeyInTz(p.published_at)).published.push(p);
+
+  els.calendarGrid.innerHTML = "";
+  for (const wd of WEEKDAYS_RU) {
+    const w = document.createElement("div"); w.className = "cal-weekday"; w.textContent = wd; els.calendarGrid.appendChild(w);
+  }
+
+  const firstDay = new Date(Date.UTC(state.calYear, state.calMonth, 1));
+  const offset = (firstDay.getUTCDay() + 6) % 7;
+  const daysInMonth = new Date(Date.UTC(state.calYear, state.calMonth + 1, 0)).getUTCDate();
+  const todayKey = dateKeyInTz(new Date().toISOString());
+
+  for (let i = 0; i < offset; i += 1) {
+    const empty = document.createElement("div"); empty.className = "cal-cell cal-cell--empty"; els.calendarGrid.appendChild(empty);
+  }
+
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    const key = `${state.calYear}-${String(state.calMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    const cell = document.createElement("button"); cell.type = "button";
+    cell.className = `cal-cell${key === todayKey ? " is-today" : ""}${key === state.calSelectedDay ? " is-selected" : ""}`;
+    const num = document.createElement("span"); num.className = "cal-cell__day"; num.textContent = String(day);
+    const badges = document.createElement("div"); badges.className = "cal-cell__badges";
+    const info = byDay.get(key);
+    if (info?.scheduled.length) { const b = document.createElement("span"); b.className = "cal-dot cal-dot--sch"; b.textContent = `◷${info.scheduled.length}`; badges.appendChild(b); }
+    if (info?.published.length) { const b = document.createElement("span"); b.className = "cal-dot"; b.textContent = `✓${info.published.length}`; badges.appendChild(b); }
+    cell.append(num, badges);
+    cell.addEventListener("click", () => { state.calSelectedDay = key; renderCalendarGrid(); });
+    els.calendarGrid.appendChild(cell);
+  }
+
+  renderCalendarDayPanel(byDay.get(state.calSelectedDay) || { scheduled: [], published: [] });
+}
+
+function renderCalendarDayPanel(dayData) {
+  els.calendarDayTitle.textContent = state.calSelectedDay ? `События за ${state.calSelectedDay.split("-").reverse().join(".")}` : "Выберите день";
+  els.calendarDayItems.innerHTML = "";
+  const all = [
+    ...dayData.scheduled.map((s) => ({ kind: "scheduled", dt: s.scheduled_for, item: s })),
+    ...dayData.published.map((p) => ({ kind: "published", dt: p.published_at, item: p })),
+  ].sort((a, b) => new Date(a.dt) - new Date(b.dt));
+
+  if (!all.length) {
+    const p = document.createElement("p"); p.className = "section-hint"; p.style.paddingTop = "8px"; p.textContent = "На этот день нет запланированных или вышедших постов.";
+    els.calendarDayItems.appendChild(p); return;
+  }
+
+  for (const entry of all) {
+    const row = document.createElement("div"); row.className = "list-row";
+    const main = document.createElement("div"); main.className = "list-row__main";
+    const t = document.createElement("span"); t.className = "list-row__title";
+    t.textContent = entry.item.article_title || "Статья";
+    const m = document.createElement("span"); m.className = "list-row__meta";
+    const timeOnly = fmtDate(entry.dt).split(", ")[1] || fmtDate(entry.dt);
+    m.textContent = entry.kind === "scheduled"
+      ? `◷ ${timeOnly} · ${entry.item.channel_title || entry.item.channel_id} · ${entry.item.status}`
+      : `✓ ${timeOnly} · ${entry.item.channel_title || entry.item.channel_id} (#${entry.item.message_id})`;
+    main.append(t, m);
+
+    const acts = document.createElement("div"); acts.className = "list-row__actions";
+    acts.appendChild(makeBtn("Открыть", "btn btn--secondary btn--sm", async () => { closeCalendarModal(); await openArticle(entry.item.article_id); }));
+    if (entry.kind === "scheduled" && (entry.item.status === "pending" || entry.item.status === "failed")) {
+      acts.appendChild(makeBtn("Отменить", "btn btn--danger btn--sm", async () => {
+        try { await api.cancelScheduled(entry.item.id); showToast("Отменено"); await loadAndRenderCalendar(); }
+        catch (e) { showToast(e.message, true); }
+      }));
+    }
+    row.append(main, acts);
+    els.calendarDayItems.appendChild(row);
+  }
+}
+
+/* --- Шторка блоков, оффлайн-буфер, Undo/Redo, автосохранение --- */
 function openAddBlockModal() { closeEmojiPicker(); els.addBlockModal.classList.remove("hidden"); syncBodyModalState(); }
 function closeAddBlockModal() { els.addBlockModal.classList.add("hidden"); syncBodyModalState(); }
 function appendNewBlock(type) {
@@ -242,22 +420,16 @@ function appendNewBlock(type) {
   setTimeout(() => els.blocksContainer.lastElementChild?.scrollIntoView({ behavior: "smooth", block: "center" }), 30);
 }
 
-/* --- Оффлайн-буфер и автодосылка --- */
 const draftKey = (id) => `${DRAFT_PREFIX}${id}`;
 function writeOfflineDraft(a) { if (a?.id) try { localStorage.setItem(draftKey(a.id), JSON.stringify({ id: a.id, title: a.title, blocks: a.blocks, settings: a.settings, savedAt: Date.now() })); } catch {} }
 function readOfflineDraft(id) { try { const r = localStorage.getItem(draftKey(id)); return r ? JSON.parse(r) : null; } catch { return null; } }
 function clearOfflineDraft(id) { if (id) try { localStorage.removeItem(draftKey(id)); } catch {} }
-
-function flushDirtyOnReconnect() {
-  if (!state.activeArticle || !state.dirty || state.savePromise) return;
-  saveActiveArticle({ silent: true });
-}
+function flushDirtyOnReconnect() { if (state.activeArticle && state.dirty && !state.savePromise) saveActiveArticle({ silent: true }); }
 
 function renderOfflineBanner(d) {
   els.offlineBanner.innerHTML = "";
   if (!d) { els.offlineBanner.classList.add("hidden"); return; }
-  const txt = document.createElement("span");
-  txt.textContent = `Найдены несинхронизированные локальные правки от ${new Date(d.savedAt).toLocaleString("ru-RU")}.`;
+  const txt = document.createElement("span"); txt.textContent = `Найдены несинхронизированные локальные правки от ${new Date(d.savedAt).toLocaleString("ru-RU")}.`;
   const a = document.createElement("div"); a.className = "actions-row"; a.style.marginTop = "8px";
   a.append(
     makeBtn("Восстановить", "btn btn--primary btn--sm", () => {
@@ -271,7 +443,6 @@ function renderOfflineBanner(d) {
   els.offlineBanner.append(txt, a); els.offlineBanner.classList.remove("hidden");
 }
 
-/* --- Undo / Redo --- */
 const cloneSnap = () => (state.activeArticle ? { title: state.activeArticle.title, blocks: JSON.parse(JSON.stringify(state.activeArticle.blocks || [])) } : null);
 function updateUndoBtns() { els.btnUndo.disabled = !state.undoStack.length; els.btnRedo.disabled = !state.redoStack.length; }
 function pushUndoSnapshot() { const s = cloneSnap(); if (!s) return; state.undoStack.push(s); if (state.undoStack.length > MAX_UNDO) state.undoStack.shift(); state.redoStack = []; updateUndoBtns(); }
@@ -279,7 +450,6 @@ function applySnap(s) { if (!state.activeArticle || !s) return; state.activeArti
 function performUndo() { if (state.activeArticle && state.undoStack.length) { state.redoStack.push(cloneSnap()); applySnap(state.undoStack.pop()); showToast("Отменено"); } }
 function performRedo() { if (state.activeArticle && state.redoStack.length) { state.undoStack.push(cloneSnap()); applySnap(state.redoStack.pop()); showToast("Возвращено"); } }
 
-/* --- Автосохранение --- */
 function scheduleAutosave() {
   if (!state.activeArticle) return;
   state.editVersion += 1; state.dirty = true; setStatus("Есть изменения");
@@ -392,7 +562,7 @@ function renderArticlesList() {
   }
 }
 
-/* --- Обложки, оглавление, шаблоны/сниппеты, версии, импорт --- */
+/* --- Обложки (с blur и кастомным брендом), оглавление, шаблоны/сниппеты, версии, импорт --- */
 function initCoverSelects() {
   els.coverTemplateSelect.innerHTML = "";
   for (const t of COVER_TEMPLATES) { const o = document.createElement("option"); o.value = t.id; o.textContent = t.label; els.coverTemplateSelect.appendChild(o); }
@@ -401,12 +571,22 @@ function initCoverSelects() {
 }
 function redrawCover() {
   const tpl = els.coverTemplateSelect.value || "monochrome-light";
+  const bMode = els.coverBrandMode.value || "articler";
+  const blurPx = Number(els.coverBlurRange.value || 0);
   els.coverPhotoWrap.classList.toggle("hidden", tpl !== "photo-overlay");
-  renderCoverCanvas(els.coverCanvas, { template: tpl, sizeId: els.coverSizeSelect.value || "1280x720", title: els.coverTitleInput.value.trim() || "Заголовок статьи", rubric: els.coverRubricInput.value, meta: els.coverMetaInput.value, showLogo: els.coverShowLogo.checked, photoImg: state.coverPhotoImg });
+  els.coverBrandTextWrap.classList.toggle("hidden", bMode !== "custom");
+  els.coverBlurValue.textContent = `${blurPx} px`;
+  renderCoverCanvas(els.coverCanvas, {
+    template: tpl, sizeId: els.coverSizeSelect.value || "1280x720",
+    title: els.coverTitleInput.value.trim() || "Заголовок статьи",
+    rubric: els.coverRubricInput.value, meta: els.coverMetaInput.value,
+    brandMode: bMode, brandText: els.coverBrandText.value, blurPx, photoImg: state.coverPhotoImg,
+  });
 }
 function openCoverModal() {
   closeEmojiPicker(); els.coverTitleInput.value = state.activeArticle?.title || "Заголовок статьи";
   if (!els.coverMetaInput.value) els.coverMetaInput.value = new Date().toLocaleDateString("ru-RU", { month: "long", year: "numeric" });
+  if (!els.coverBrandText.value && state.channels[0]) els.coverBrandText.value = state.channels[0].title;
   els.coverModal.classList.remove("hidden"); syncBodyModalState(); redrawCover();
 }
 function closeCoverModal() { els.coverModal.classList.add("hidden"); syncBodyModalState(); }
@@ -468,7 +648,7 @@ function openSnippetEditModal(item) {
   state.editingSnippet = item; els.snippetEditTitle.value = item.title; els.snippetEditDesc.value = item.description || ""; els.snippetEditPropagate.checked = true;
   const first = item.blocks?.[0]; const ok = item.blocks?.length === 1 && first && typeof first.text === "string";
   els.snippetEditTextWrap.classList.toggle("hidden", !ok); els.snippetEditNote.classList.toggle("hidden", ok);
-  if (ok) els.snippetEditText.value = first.text; else els.snippetEditNote.textContent = "Сложный блок: можно обновить название/описание и разослать текущие блоки во все статьи (для каждой создаётся снимок в истории версий).";
+  if (ok) els.snippetEditText.value = first.text; else els.snippetEditNote.textContent = "Сложный блок: можно обновить название/описание и разослать текущие блоки во все статьи и шаблоны.";
   els.snippetEditModal.classList.remove("hidden"); syncBodyModalState();
 }
 function closeSnippetEditModal() { state.editingSnippet = null; els.snippetEditModal.classList.add("hidden"); syncBodyModalState(); }
@@ -580,12 +760,68 @@ function makeInlineMediaUpload(kind, onUploaded) {
 function maybeMediaThumb(mediaId, url, alt, kind) {
   const asset = mediaId ? state.media.find((m) => m.id === mediaId) : null;
   const cu = String(url || "").trim();
-  const isImageLike = kind === "photo" || (kind === "animation" && (!asset || asset.mime_type === "image/gif"));
-  if (!isImageLike) return null;
+  const isImg = kind === "photo" || (kind === "animation" && (!asset || asset.mime_type === "image/gif"));
+  if (!isImg) return null;
   const src = asset?.preview_url || (/^https?:\/\//.test(cu) && (kind === "photo" || /\.gif(?:[?#]|$)/i.test(cu)) ? cu : "");
   if (!src) return null;
   const img = document.createElement("img"); img.className = "block-media-thumb"; img.src = src; img.alt = alt || "Превью";
   return img;
+}
+
+/* --- Touch + Mouse Drag-and-Drop через Pointer Events --- */
+function attachPointerReorder(handleEl, rowEl, sourceIndex, blocks) {
+  handleEl.addEventListener("pointerdown", (startEvt) => {
+    if (startEvt.button !== 0 && startEvt.pointerType === "mouse") return;
+    startEvt.preventDefault();
+    state.dragSourceIndex = sourceIndex;
+    let targetIndex = sourceIndex;
+    rowEl.classList.add("is-dragging");
+    handleEl.setPointerCapture?.(startEvt.pointerId);
+
+    const rows = Array.from(els.blocksContainer.querySelectorAll(".block-row"));
+    const onMove = (moveEvt) => {
+      rows.forEach((r) => r.classList.remove("is-drop-target"));
+      const y = moveEvt.clientY;
+      let matched = sourceIndex;
+      for (const r of rows) {
+        const rect = r.getBoundingClientRect();
+        if (y >= rect.top && y <= rect.bottom) {
+          matched = Number(r.dataset.index);
+          break;
+        }
+      }
+      targetIndex = matched;
+      if (targetIndex !== sourceIndex && rows[targetIndex]) {
+        rows[targetIndex].classList.add("is-drop-target");
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      rows.forEach((r) => r.classList.remove("is-dragging", "is-drop-target"));
+      state.dragSourceIndex = null;
+    };
+
+    const onUp = () => {
+      const from = sourceIndex;
+      const to = targetIndex;
+      cleanup();
+      if (to !== from && to >= 0 && to < blocks.length) {
+        pushUndoSnapshot();
+        const [moved] = blocks.splice(from, 1);
+        blocks.splice(to, 0, moved);
+        scheduleAutosave();
+        renderBlocks();
+        haptic("light");
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  });
 }
 
 /* --- Редактор блоков --- */
@@ -697,13 +933,9 @@ function renderBlocks() {
     const row = document.createElement("section"); row.className = "block-row"; row.dataset.index = String(index);
     const gutter = document.createElement("div"); gutter.className = "block-row__gutter";
     const idxEl = document.createElement("div"); idxEl.className = "block-row__index"; idxEl.textContent = String(index + 1);
-    const handle = document.createElement("button"); handle.type = "button"; handle.className = "block-drag-handle"; handle.textContent = "⋮⋮"; handle.title = "Перетащить блок"; handle.draggable = true;
-    handle.addEventListener("dragstart", (e) => { state.dragSourceIndex = index; row.classList.add("is-dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(index)); });
-    handle.addEventListener("dragend", () => { state.dragSourceIndex = null; els.blocksContainer.querySelectorAll(".block-row").forEach((el) => el.classList.remove("is-dragging", "is-drop-target")); });
+    const handle = document.createElement("button"); handle.type = "button"; handle.className = "block-drag-handle"; handle.textContent = "⋮⋮"; handle.title = "Перетащить блок"; handle.setAttribute("aria-label", "Перетащить блок");
+    attachPointerReorder(handle, row, index, blocks);
     gutter.append(idxEl, handle);
-    row.addEventListener("dragover", (e) => { if (state.dragSourceIndex === null || state.dragSourceIndex === index) return; e.preventDefault(); row.classList.add("is-drop-target"); });
-    row.addEventListener("dragleave", () => row.classList.remove("is-drop-target"));
-    row.addEventListener("drop", (e) => { e.preventDefault(); row.classList.remove("is-drop-target"); const from = state.dragSourceIndex; if (from === null || from === index) return; pushUndoSnapshot(); const [moved] = blocks.splice(from, 1); blocks.splice(index, 0, moved); state.dragSourceIndex = null; scheduleAutosave(); renderBlocks(); haptic("light"); });
 
     const content = document.createElement("div"); content.className = "block-row__content";
     const head = document.createElement("div"); head.className = "block-row__head";
@@ -751,7 +983,8 @@ async function refreshPreview() {
   els.previewSurface.innerHTML = ""; els.previewMetrics.innerHTML = ""; els.previewWarnings.classList.add("hidden");
   if (!(await saveActiveArticle({ silent: true }))) { els.previewWarnings.textContent = "Черновик не удалось сохранить."; els.previewWarnings.classList.remove("hidden"); return; }
   try {
-    const res = await api.compileArticle(state.activeArticle.id, "channel");
+    const previewChId = state.activeArticle.published_channel_id || state.channels[0]?.chat_id || null;
+    const res = await api.compileArticle(state.activeArticle.id, "channel", previewChId);
     state.lastCompiledHtml = res.html; updateUsagePill(res.plain_text_len);
     const fold = state.limits.fold_chars || 8000;
     [["Символов", `${res.plain_text_len.toLocaleString("ru-RU")} / ${state.limits.max_chars.toLocaleString("ru-RU")}`], ["До сворачивания", res.plain_text_len > fold ? `Свернётся на ${fold.toLocaleString("ru-RU")}` : "Видна целиком"], ["Блоков", `${res.block_count} / ${state.limits.max_blocks}`], ["Медиа", `${res.media_count} / ${state.limits.max_media}`]].forEach(([l, v]) => {
@@ -769,7 +1002,7 @@ async function refreshPreview() {
   } catch (e) { els.previewWarnings.textContent = e.message; els.previewWarnings.classList.remove("hidden"); els.compiledHtmlView.textContent = ""; }
 }
 
-/* --- Публикация (включая фоновый update_all) --- */
+/* --- Публикация --- */
 async function updateAllEditablePosts() {
   if (!state.activeArticle || !(await saveActiveArticle({ silent: true }))) return;
   els.btnHeaderUpdatePost.disabled = true; els.btnPublishUpdateAll.disabled = true;
@@ -784,6 +1017,7 @@ async function updateAllEditablePosts() {
   finally { els.btnHeaderUpdatePost.disabled = false; els.btnPublishUpdateAll.disabled = false; }
 }
 function renderPublishView() {
+  els.scheduleTzHint.textContent = activeTz();
   els.publishChannelsEmpty.classList.toggle("hidden", state.channels.length > 0);
   els.publishChannelSelect.innerHTML = "";
   for (const ch of state.channels) { const o = document.createElement("option"); o.value = ch.chat_id; o.textContent = ch.username ? `${ch.title} (@${ch.username})` : `${ch.title} (${ch.chat_id})`; els.publishChannelSelect.appendChild(o); }
@@ -843,11 +1077,25 @@ function renderMediaLibrary() {
 
 /* --- События --- */
 function bindEvents() {
-  // Автодосылка оффлайн-правок при возврате сети или фокуса в WebView
   window.addEventListener("online", flushDirtyOnReconnect);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") flushDirtyOnReconnect(); });
 
   els.btnCreateArticle.addEventListener("click", createNewArticle);
+  els.btnOpenCalendar.addEventListener("click", openCalendarModal);
+  els.btnCloseCalendar.addEventListener("click", closeCalendarModal);
+  els.btnCalPrev.addEventListener("click", () => { state.calMonth -= 1; if (state.calMonth < 0) { state.calMonth = 11; state.calYear -= 1; } loadAndRenderCalendar(); });
+  els.btnCalNext.addEventListener("click", () => { state.calMonth += 1; if (state.calMonth > 11) { state.calMonth = 0; state.calYear += 1; } loadAndRenderCalendar(); });
+
+  els.btnOpenSettings.addEventListener("click", openSettingsModal);
+  els.btnCloseSettings.addEventListener("click", closeSettingsModal);
+  els.btnCancelSettings.addEventListener("click", closeSettingsModal);
+  els.btnSaveSettings.addEventListener("click", saveSettings);
+  els.btnAddVariable.addEventListener("click", () => addVarRowToDom("", ""));
+  els.btnDetectTimezone.addEventListener("click", () => {
+    const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (detected) els.settingsTimezoneInput.value = detected;
+  });
+
   els.btnOpenAddBlock.addEventListener("click", openAddBlockModal);
   els.btnCloseAddBlock.addEventListener("click", closeAddBlockModal);
   els.btnOpenTemplatesList.addEventListener("click", () => openTemplatesModal("builtin"));
@@ -869,8 +1117,8 @@ function bindEvents() {
 
   els.btnCloseCover.addEventListener("click", closeCoverModal);
   els.btnCancelCover.addEventListener("click", closeCoverModal);
-  [els.coverTemplateSelect, els.coverSizeSelect, els.coverShowLogo].forEach((el) => el.addEventListener("change", redrawCover));
-  [els.coverTitleInput, els.coverRubricInput, els.coverMetaInput].forEach((el) => el.addEventListener("input", redrawCover));
+  [els.coverTemplateSelect, els.coverSizeSelect, els.coverBrandMode].forEach((el) => el.addEventListener("change", redrawCover));
+  [els.coverTitleInput, els.coverRubricInput, els.coverMetaInput, els.coverBrandText, els.coverBlurRange].forEach((el) => el.addEventListener("input", redrawCover));
   els.coverPhotoInput.addEventListener("change", async () => { const f = els.coverPhotoInput.files?.[0]; if (!f) return; try { state.coverPhotoImg = await loadPhotoFileForCover(f); redrawCover(); } catch { showToast("Не удалось открыть фото", true); } finally { els.coverPhotoInput.value = ""; } });
   els.btnCoverClearPhoto.addEventListener("click", () => { state.coverPhotoImg = null; redrawCover(); });
   els.btnCoverDownload.addEventListener("click", async () => { try { const f = await canvasToPngFile(els.coverCanvas, `articler-cover-${els.coverSizeSelect.value}.png`); const url = URL.createObjectURL(f); const a = document.createElement("a"); a.href = url; a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); showToast("PNG скачан"); } catch (e) { showToast(e.message, true); } });
@@ -905,13 +1153,14 @@ function bindEvents() {
     try {
       const r = await api.updateSnippet(sn.id, { title: els.snippetEditTitle.value.trim() || sn.title, description: els.snippetEditDesc.value.trim(), blocks: next, propagate: els.snippetEditPropagate.checked });
       const idx = state.snippets.findIndex((x) => x.id === sn.id); if (idx >= 0) state.snippets[idx] = r.item;
-      if (state.activeArticle && r.propagated_count > 0) { state.activeArticle = (await api.getArticle(state.activeArticle.id)).article; state.editVersion = 0; state.savedVersion = 0; state.dirty = false; renderBlocks(); }
+      if (state.activeArticle && r.propagated_articles > 0) { state.activeArticle = (await api.getArticle(state.activeArticle.id)).article; state.editVersion = 0; state.savedVersion = 0; state.dirty = false; renderBlocks(); }
       closeSnippetEditModal(); renderTemplatesList();
-      showToast(r.propagated_count > 0 ? `Сниппет обновлён в статьях: ${r.propagated_count}` : "Сниппет обновлён");
+      if (r.propagated_count > 0) showToast(`Обновлено: статей — ${r.propagated_articles}, шаблонов — ${r.propagated_templates}`);
+      else showToast("Сниппет обновлён");
     } catch (e) { showToast(e.message, true); } finally { els.btnSaveSnippetEdit.disabled = false; }
   });
 
-  [[els.addBlockModal, "add-block", closeAddBlockModal], [els.importModal, "import", closeImportModal], [els.revisionsModal, "revisions", closeRevisionsModal], [els.coverModal, "cover", closeCoverModal], [els.templatesModal, "templates", closeTemplatesModal], [els.snippetEditModal, "snippet-edit", closeSnippetEditModal]]
+  [[els.calendarModal, "calendar", closeCalendarModal], [els.settingsModal, "settings", closeSettingsModal], [els.addBlockModal, "add-block", closeAddBlockModal], [els.importModal, "import", closeImportModal], [els.revisionsModal, "revisions", closeRevisionsModal], [els.coverModal, "cover", closeCoverModal], [els.templatesModal, "templates", closeTemplatesModal], [els.snippetEditModal, "snippet-edit", closeSnippetEditModal]]
     .forEach(([el, k, fn]) => el.addEventListener("click", (e) => { if (e.target.dataset?.closeModal === k) fn(); }));
 
   els.articlesFilters.addEventListener("click", (e) => {
@@ -949,6 +1198,8 @@ function bindEvents() {
       else if (isModalOpen(els.coverModal)) closeCoverModal();
       else if (isModalOpen(els.revisionsModal)) closeRevisionsModal();
       else if (isModalOpen(els.addBlockModal)) closeAddBlockModal();
+      else if (isModalOpen(els.calendarModal)) closeCalendarModal();
+      else if (isModalOpen(els.settingsModal)) closeSettingsModal();
       else if (isModalOpen(els.importModal)) closeImportModal();
       return;
     }
@@ -980,10 +1231,11 @@ function bindEvents() {
     if (!state.activeArticle) return; const chId = Number(els.publishChannelSelect.value);
     if (!chId) { showToast("Выберите канал", true); return; }
     const val = els.scheduleDatetime.value; if (!val) { showToast("Выберите дату и время", true); return; }
-    const dt = new Date(val); if (Number.isNaN(dt.getTime()) || dt <= new Date()) { showToast("Выберите время в будущем", true); return; }
+    const utcIso = zonedLocalToUtcIso(val, activeTz());
+    if (!utcIso || new Date(utcIso) <= new Date()) { showToast("Выберите время в будущем", true); return; }
     if (!(await saveActiveArticle({ silent: true }))) return; els.btnScheduleSubmit.disabled = true;
     try {
-      const r = await api.scheduleArticle(state.activeArticle.id, { channel_id: chId, scheduled_for: dt.toISOString(), disable_notification: els.optSilent.checked, protect_content: els.optProtect.checked, delivery_mode: state.deliveryMode });
+      const r = await api.scheduleArticle(state.activeArticle.id, { channel_id: chId, scheduled_for: utcIso, disable_notification: els.optSilent.checked, protect_content: els.optProtect.checked, delivery_mode: state.deliveryMode });
       mergeArticleMetadata(r.article); els.scheduleDatetime.value = ""; renderPublishView(); showToast("Запланировано");
     } catch (e) { showToast(e.message, true); } finally { els.btnScheduleSubmit.disabled = false; }
   });
@@ -1005,6 +1257,8 @@ function bindEvents() {
       if (isModalOpen(els.coverModal)) { closeCoverModal(); return; }
       if (isModalOpen(els.revisionsModal)) { closeRevisionsModal(); return; }
       if (isModalOpen(els.addBlockModal)) { closeAddBlockModal(); return; }
+      if (isModalOpen(els.calendarModal)) { closeCalendarModal(); return; }
+      if (isModalOpen(els.settingsModal)) { closeSettingsModal(); return; }
       if (isEmojiPickerOpen()) { closeEmojiPicker(); return; }
       if (isModalOpen(els.importModal)) { closeImportModal(); return; }
       await saveActiveArticle({ silent: true }); state.activeArticle = null; updateUsagePill(); switchView("articles"); await reloadArticlesList();
@@ -1033,8 +1287,9 @@ async function bootstrap() {
       api.listEmojiPacks().catch(() => ({ items: [] })),
       api.listSnippets().catch(() => ({ items: [] })),
     ]);
-    state.user = meRes.user; state.limits = meRes.limits; state.articles = articlesRes.items;
-    state.channels = channelsRes.items; state.media = mediaRes.items;
+    state.user = meRes.user; state.limits = meRes.limits;
+    if (meRes.settings?.timezone) state.userSettings = meRes.settings;
+    state.articles = articlesRes.items; state.channels = channelsRes.items; state.media = mediaRes.items;
     setEmojiPacks(emojiRes.items || []); state.snippets = snipRes.items || [];
     renderArticlesList(); updateUsagePill(); switchView("articles");
   } catch (err) {

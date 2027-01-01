@@ -23,7 +23,7 @@
     <link rel="preconnect" href="https://fonts.cdnfonts.com" crossorigin />
     <link href="https://fonts.cdnfonts.com/css/akrobat" rel="stylesheet" />
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="styles.css?v=16" />
+    <link rel="stylesheet" href="styles.css?v=17" />
   </head>
   <body>
     <div id="app" class="studio">
@@ -65,9 +65,11 @@
             <div class="page-head">
               <div>
                 <h1 class="page-title">Статьи</h1>
-                <p class="page-lead">Черновики, отложенные выпуски, опубликованные посты и корзина.</p>
+                <p class="page-lead">Черновики, календарь выпусков, опубликованные посты и корзина.</p>
               </div>
               <div class="head-actions">
+                <button id="btn-open-calendar" class="btn btn--secondary" type="button">Календарь</button>
+                <button id="btn-open-settings" class="btn btn--secondary" type="button">Настройки</button>
                 <button id="btn-open-templates-list" class="btn btn--secondary" type="button">Шаблоны</button>
                 <button id="btn-open-import-list" class="btn btn--secondary" type="button">Импорт</button>
                 <button id="btn-create-article" class="btn btn--primary" type="button">Новая статья</button>
@@ -103,7 +105,6 @@
                 <div id="blocks-container" class="blocks-stack"></div>
               </div>
 
-              <!-- На мобильном/планшете эта панель поднимается НАД черновиком (order: -1) -->
               <aside class="palette-panel" aria-label="Инструменты и палитра блоков">
                 <div class="palette-panel__sticky">
                   <div class="palette-tools">
@@ -116,7 +117,7 @@
 
                   <div class="palette-blocks-section">
                     <h2 class="section-heading">Добавить блок</h2>
-                    <p class="section-hint">Порядок меняется перетаскиванием за ⋮⋮ или стрелками.</p>
+                    <p class="section-hint">Перетаскивайте за ⋮⋮ или меняйте стрелками.</p>
                     <div id="block-palette" class="palette-grid"></div>
                   </div>
                 </div>
@@ -128,7 +129,7 @@
             <div class="page-head">
               <div>
                 <h1 class="page-title">Превью</h1>
-                <p class="page-lead">Нативная вёрстка, линия сворачивания «Показать ещё» (~8 000 символов) и итоговый Rich HTML.</p>
+                <p class="page-lead">Нативная вёрстка, линия сворачивания (~8 000 символов), подстановка переменных и Rich HTML.</p>
               </div>
               <button id="btn-refresh-preview" class="btn btn--secondary" type="button">Обновить</button>
             </div>
@@ -187,7 +188,7 @@
                 <button id="btn-publish-new" class="btn btn--primary" type="button">Опубликовать сейчас</button>
               </div>
               <div class="schedule-box">
-                <label class="field__label" for="schedule-datetime">Или запланировать на дату и время</label>
+                <label class="field__label" for="schedule-datetime">Запланировать (<span id="schedule-tz-hint">UTC</span>)</label>
                 <div class="inline-form">
                   <input id="schedule-datetime" class="input" type="datetime-local" />
                   <button id="btn-schedule-submit" class="btn btn--secondary" type="button">Запланировать</button>
@@ -223,56 +224,125 @@
             <div class="page-head">
               <div>
                 <h1 class="page-title">Медиа</h1>
-                <p class="page-lead">Тяжёлые фото автоматически сжимаются перед загрузкой для быстрой отправки.</p>
+                <p class="page-lead">Тяжёлые фото автоматически сжимаются перед загрузкой. Поддерживаются фото, видео, GIF, аудио и документы.</p>
               </div>
               <label class="btn btn--primary upload-trigger">
                 Загрузить файл
-                <input id="media-file-input" type="file" hidden accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm,audio/mpeg,audio/ogg,audio/mp4,application/pdf,application/zip,text/plain" />
+                <input id="media-file-input" type="file" hidden accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,audio/mpeg,audio/ogg,audio/mp4,application/pdf,application/zip,text/plain" />
               </label>
             </div>
-            <p class="section-hint">Любое фото, видео, аудио или файл, отправленные боту в чат, также попадают сюда.</p>
+            <p class="section-hint">Любое фото, видео, GIF, аудио или файл, отправленные боту в чат, также попадают сюда.</p>
             <div id="media-list" class="media-grid"></div>
           </main>
         </div>
       </div>
 
-      <!-- Нижняя закреплённая кнопка добавления блока (только мобильный/планшет в режиме Редактор) -->
+      <!-- Нижняя закреплённая кнопка добавления блока (мобильный/планшет) -->
       <div id="mobile-add-block-bar" class="mobile-add-bar hidden">
-        <button id="btn-open-add-block" class="btn btn--primary mobile-add-bar__btn" type="button">
-          + Добавить блок
-        </button>
+        <button id="btn-open-add-block" class="btn btn--primary mobile-add-bar__btn" type="button">+ Добавить блок</button>
       </div>
 
-      <!-- Шторка выбора нового блока (мобильный/планшет) -->
+      <!-- Шторка выбора нового блока -->
       <div id="add-block-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="add-block-modal-title">
         <div class="modal__backdrop" data-close-modal="add-block"></div>
         <div class="modal__panel">
           <div class="modal__head">
-            <div>
-              <h2 id="add-block-modal-title" class="modal__title">Добавить блок</h2>
-              <p class="modal__subtitle">Блок появится в конце статьи.</p>
-            </div>
+            <div><h2 id="add-block-modal-title" class="modal__title">Добавить блок</h2><p class="modal__subtitle">Блок появится в конце статьи.</p></div>
             <button id="btn-close-add-block" class="icon-btn" type="button" aria-label="Закрыть выбор блока">✕</button>
           </div>
           <div id="add-block-grid" class="add-block-grid"></div>
         </div>
       </div>
 
-      <!-- Модальное окно: Импорт разметки -->
+      <!-- Контент-календарь -->
+      <div id="calendar-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="calendar-modal-title">
+        <div class="modal__backdrop" data-close-modal="calendar"></div>
+        <div class="modal__panel modal__panel--wide">
+          <div class="modal__head">
+            <div>
+              <h2 id="calendar-modal-title" class="modal__title">Контент-календарь</h2>
+              <p id="calendar-tz-label" class="modal__subtitle">Часовой пояс: UTC</p>
+            </div>
+            <button id="btn-close-calendar" class="icon-btn" type="button" aria-label="Закрыть календарь">✕</button>
+          </div>
+          <div class="section-bar" style="margin-bottom:0;">
+            <button id="btn-cal-prev" class="btn btn--secondary btn--sm" type="button">← Назад</button>
+            <strong id="calendar-month-label" style="font-size:16px;">Январь 2027</strong>
+            <button id="btn-cal-next" class="btn btn--secondary btn--sm" type="button">Вперёд →</button>
+          </div>
+          <div id="calendar-grid" class="calendar-grid"></div>
+          <div class="calendar-day-panel">
+            <h3 id="calendar-day-title" class="section-heading" style="font-size:15px;">Выберите день</h3>
+            <div id="calendar-day-items" class="list-rows" style="margin-top:6px;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Настройки профиля (часовой пояс + умные переменные) -->
+      <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+        <div class="modal__backdrop" data-close-modal="settings"></div>
+        <div class="modal__panel">
+          <div class="modal__head">
+            <div>
+              <h2 id="settings-modal-title" class="modal__title">Настройки профиля</h2>
+              <p class="modal__subtitle">Часовой пояс расписания и умные переменные для статей и сниппетов.</p>
+            </div>
+            <button id="btn-close-settings" class="icon-btn" type="button" aria-label="Закрыть настройки">✕</button>
+          </div>
+          <div class="field-group">
+            <label class="field__label" for="settings-timezone-input">Часовой пояс (IANA)</label>
+            <div class="inline-form">
+              <input id="settings-timezone-input" class="input" type="text" list="timezone-suggestions" placeholder="Europe/Moscow" />
+              <button id="btn-detect-timezone" class="btn btn--secondary" type="button">Авто</button>
+            </div>
+            <datalist id="timezone-suggestions">
+              <option value="UTC"></option>
+              <option value="Europe/Moscow"></option>
+              <option value="Europe/Minsk"></option>
+              <option value="Europe/Kyiv"></option>
+              <option value="Asia/Almaty"></option>
+              <option value="Asia/Astana"></option>
+              <option value="Asia/Tashkent"></option>
+              <option value="Asia/Tbilisi"></option>
+              <option value="Asia/Yerevan"></option>
+              <option value="Asia/Baku"></option>
+              <option value="Asia/Dubai"></option>
+              <option value="Europe/Berlin"></option>
+              <option value="Europe/London"></option>
+              <option value="America/New_York"></option>
+            </datalist>
+          </div>
+
+          <div class="field-group">
+            <div class="section-bar" style="margin-bottom:6px;">
+              <span class="field__label" style="margin-bottom:0;">Свои переменные (<code>{{имя}}</code>)</span>
+              <button id="btn-add-variable" class="btn btn--secondary btn--sm" type="button">+ Переменная</button>
+            </div>
+            <p class="section-hint" style="margin-bottom:8px;">
+              Встроенные: <code>{{date}}</code>, <code>{{year}}</code>, <code>{{article_title}}</code>, <code>{{channel_title}}</code>, <code>{{channel_link}}</code>.
+            </p>
+            <div id="settings-vars-list" class="vars-list"></div>
+          </div>
+
+          <div class="modal__foot">
+            <button id="btn-cancel-settings" class="btn btn--secondary" type="button">Отмена</button>
+            <button id="btn-save-settings" class="btn btn--primary" type="button">Сохранить</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Импорт разметки -->
       <div id="import-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
         <div class="modal__backdrop" data-close-modal="import"></div>
         <div class="modal__panel">
           <div class="modal__head">
-            <div>
-              <h2 id="import-modal-title" class="modal__title">Импорт разметки</h2>
-              <p class="modal__subtitle">Вставьте Markdown или HTML — текст сразу станет набором редактируемых блоков.</p>
-            </div>
+            <div><h2 id="import-modal-title" class="modal__title">Импорт разметки</h2><p class="modal__subtitle">Вставьте Markdown или HTML — текст сразу станет набором редактируемых блоков.</p></div>
             <button id="btn-close-import" class="icon-btn" type="button" aria-label="Закрыть окно импорта">✕</button>
           </div>
           <div class="modal__controls">
             <div class="field-group">
               <span class="field__label">Формат</span>
-              <div id="import-format-group" class="segmented" role="radiogroup" aria-label="Формат разметки">
+              <div id="import-format-group" class="segmented" role="radiogroup">
                 <button class="segmented__btn active" data-format="auto" type="button" aria-pressed="true">Авто</button>
                 <button class="segmented__btn" data-format="markdown" type="button" aria-pressed="false">Markdown</button>
                 <button class="segmented__btn" data-format="html" type="button" aria-pressed="false">HTML</button>
@@ -280,26 +350,22 @@
             </div>
             <div id="import-mode-group-wrap" class="field-group hidden">
               <span class="field__label">Куда вставить</span>
-              <div id="import-mode-group" class="segmented" role="radiogroup" aria-label="Режим вставки">
+              <div id="import-mode-group" class="segmented" role="radiogroup">
                 <button class="segmented__btn active" data-mode="append" type="button" aria-pressed="true">В конец</button>
                 <button class="segmented__btn" data-mode="replace" type="button" aria-pressed="false">Заменить</button>
               </div>
             </div>
           </div>
           <div id="import-title-wrap" class="field-group">
-            <label class="field__label" for="import-title-input">Название черновика (если пусто — возьмём из первого заголовка)</label>
+            <label class="field__label" for="import-title-input">Название черновика (если пусто — из первого заголовка)</label>
             <input id="import-title-input" class="input" type="text" maxlength="160" placeholder="Определится автоматически" />
           </div>
           <div class="field-group">
             <div class="section-bar">
               <label class="field__label" for="import-textarea" style="margin-bottom:0;">Текст с разметкой</label>
-              <label class="btn btn--ghost btn--sm upload-trigger">
-                Выбрать файл
-                <input id="import-file-input" type="file" hidden accept=".md,.markdown,.txt,.html,.htm,text/markdown,text/html,text/plain" />
-              </label>
+              <label class="btn btn--ghost btn--sm upload-trigger">Выбрать файл<input id="import-file-input" type="file" hidden accept=".md,.markdown,.txt,.html,.htm,text/markdown,text/html,text/plain" /></label>
             </div>
-            <textarea id="import-textarea" class="textarea textarea--code import-textarea" placeholder="# Заголовок статьи&#10;&#10;Абзац с **жирным**, *курсивом*, [ссылкой](https://example.com) и `кодом`."></textarea>
-            <p class="import-hint">Поддерживаются заголовки, списки, чек-листы, цитаты, код, формулы, таблицы, изображения, спойлеры <code>:::details</code> и Telegram Rich HTML.</p>
+            <textarea id="import-textarea" class="textarea textarea--code import-textarea" placeholder="# Заголовок&#10;&#10;Абзац с **жирным**, *курсивом*, [ссылкой](https://example.com) и `кодом`."></textarea>
           </div>
           <div id="import-error" class="notice notice--warn hidden" role="alert"></div>
           <div class="modal__foot">
@@ -309,15 +375,12 @@
         </div>
       </div>
 
-      <!-- Модальное окно: История версий -->
+      <!-- История версий -->
       <div id="revisions-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="revisions-modal-title">
         <div class="modal__backdrop" data-close-modal="revisions"></div>
         <div class="modal__panel">
           <div class="modal__head">
-            <div>
-              <h2 id="revisions-modal-title" class="modal__title">История версий</h2>
-              <p class="modal__subtitle">Снимки создаются автоматически перед публикацией, обновлением и заменой импортом.</p>
-            </div>
+            <div><h2 id="revisions-modal-title" class="modal__title">История версий</h2><p class="modal__subtitle">Снимки создаются автоматически перед публикацией, обновлением, импортом и заменой сниппета.</p></div>
             <button id="btn-close-revisions" class="icon-btn" type="button" aria-label="Закрыть историю версий">✕</button>
           </div>
           <div class="section-bar" style="margin-bottom:0;">
@@ -328,60 +391,48 @@
         </div>
       </div>
 
-      <!-- Модальное окно: Генератор обложек -->
+      <!-- Генератор обложек -->
       <div id="cover-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="cover-modal-title">
         <div class="modal__backdrop" data-close-modal="cover"></div>
         <div class="modal__panel modal__panel--wide">
           <div class="modal__head">
-            <div>
-              <h2 id="cover-modal-title" class="modal__title">Генератор обложек</h2>
-              <p class="modal__subtitle">Швейцарская вёрстка на шрифте Articulat CF — вставка в начало статьи или скачивание PNG.</p>
-            </div>
+            <div><h2 id="cover-modal-title" class="modal__title">Генератор обложек</h2><p class="modal__subtitle">Швейцарская вёрстка на шрифте Articulat CF — вставка в начало статьи или скачивание PNG.</p></div>
             <button id="btn-close-cover" class="icon-btn" type="button" aria-label="Закрыть генератор обложек">✕</button>
           </div>
           <div class="cover-layout">
-            <div class="cover-preview-wrap">
-              <canvas id="cover-canvas" class="cover-canvas"></canvas>
-            </div>
+            <div class="cover-preview-wrap"><canvas id="cover-canvas" class="cover-canvas"></canvas></div>
             <div class="cover-controls">
               <div class="row-2">
-                <div class="field-group">
-                  <label class="field__label" for="cover-template-select">Макет</label>
-                  <select id="cover-template-select" class="input"></select>
-                </div>
-                <div class="field-group">
-                  <label class="field__label" for="cover-size-select">Размер</label>
-                  <select id="cover-size-select" class="input"></select>
-                </div>
+                <div class="field-group"><label class="field__label" for="cover-template-select">Макет</label><select id="cover-template-select" class="input"></select></div>
+                <div class="field-group"><label class="field__label" for="cover-size-select">Размер</label><select id="cover-size-select" class="input"></select></div>
               </div>
-              <div class="field-group">
-                <label class="field__label" for="cover-title-input">Заголовок</label>
-                <textarea id="cover-title-input" class="textarea" style="min-height:74px;" maxlength="160" placeholder="Заголовок обложки"></textarea>
+              <div class="field-group"><label class="field__label" for="cover-title-input">Заголовок</label><textarea id="cover-title-input" class="textarea" style="min-height:74px;" maxlength="160" placeholder="Заголовок обложки"></textarea></div>
+              <div class="row-2">
+                <div class="field-group"><label class="field__label" for="cover-rubric-input">Рубрика</label><input id="cover-rubric-input" class="input" type="text" maxlength="40" placeholder="Разбор / Гайд" /></div>
+                <div class="field-group"><label class="field__label" for="cover-meta-input">Автор или дата</label><input id="cover-meta-input" class="input" type="text" maxlength="60" placeholder="Январь 2027" /></div>
               </div>
               <div class="row-2">
                 <div class="field-group">
-                  <label class="field__label" for="cover-rubric-input">Рубрика</label>
-                  <input id="cover-rubric-input" class="input" type="text" maxlength="40" placeholder="Разбор / Гайд" />
+                  <label class="field__label" for="cover-brand-mode">Бренд / подпись</label>
+                  <select id="cover-brand-mode" class="input">
+                    <option value="articler">Логотип Articler</option>
+                    <option value="custom">Название канала</option>
+                    <option value="none">Без подписи</option>
+                  </select>
                 </div>
-                <div class="field-group">
-                  <label class="field__label" for="cover-meta-input">Автор или дата</label>
-                  <input id="cover-meta-input" class="input" type="text" maxlength="60" placeholder="Январь 2027" />
+                <div id="cover-brand-text-wrap" class="field-group hidden">
+                  <label class="field__label" for="cover-brand-text">Текст бренда</label>
+                  <input id="cover-brand-text" class="input" type="text" maxlength="40" placeholder="@mychannel" />
                 </div>
               </div>
               <div id="cover-photo-wrap" class="field-group hidden">
-                <span class="field__label">Фоновое фото</span>
-                <div class="block-media-actions">
-                  <label class="btn btn--secondary btn--sm upload-trigger">
-                    Выбрать фото
-                    <input id="cover-photo-input" type="file" hidden accept="image/jpeg,image/png,image/webp" />
-                  </label>
+                <span class="field__label">Фоновое фото и размытие (<span id="cover-blur-value">0 px</span>)</span>
+                <div class="block-media-actions" style="margin-bottom:8px;">
+                  <label class="btn btn--secondary btn--sm upload-trigger">Выбрать фото<input id="cover-photo-input" type="file" hidden accept="image/jpeg,image/png,image/webp" /></label>
                   <button id="btn-cover-clear-photo" class="btn btn--ghost btn--sm" type="button">Убрать фото</button>
                 </div>
+                <input id="cover-blur-range" type="range" min="0" max="24" step="2" value="0" style="width:100%;accent-color:var(--ink);" />
               </div>
-              <label class="check-option">
-                <input id="cover-show-logo" type="checkbox" checked />
-                <span>Показывать логотип Articler</span>
-              </label>
             </div>
           </div>
           <div class="modal__foot">
@@ -392,59 +443,39 @@
         </div>
       </div>
 
-      <!-- Модальное окно: Шаблоны и сниппеты -->
+      <!-- Шаблоны и сниппеты -->
       <div id="templates-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="templates-modal-title">
         <div class="modal__backdrop" data-close-modal="templates"></div>
         <div class="modal__panel modal__panel--wide">
           <div class="modal__head">
-            <div>
-              <h2 id="templates-modal-title" class="modal__title">Шаблоны и сниппеты</h2>
-              <p class="modal__subtitle">Готовые структуры выпусков и переиспользуемые блоки с автообновлением во всех черновиках.</p>
-            </div>
+            <div><h2 id="templates-modal-title" class="modal__title">Шаблоны и сниппеты</h2><p class="modal__subtitle">Готовые структуры выпусков и переиспользуемые блоки с автообновлением в статьях и шаблонах.</p></div>
             <button id="btn-close-templates" class="icon-btn" type="button" aria-label="Закрыть библиотеку шаблонов">✕</button>
           </div>
           <div class="section-bar" style="margin-bottom:0;flex-wrap:wrap;">
-            <div id="templates-tab-group" class="segmented" role="tablist" aria-label="Раздел библиотеки">
+            <div id="templates-tab-group" class="segmented" role="tablist">
               <button class="segmented__btn active" data-lib-tab="builtin" type="button" aria-pressed="true">Базовые</button>
               <button class="segmented__btn" data-lib-tab="templates" type="button" aria-pressed="false">Мои шаблоны</button>
               <button class="segmented__btn" data-lib-tab="snippets" type="button" aria-pressed="false">Сниппеты</button>
             </div>
-            <div id="templates-save-bar" class="hidden">
-              <button id="btn-templates-save-current" class="btn btn--secondary btn--sm" type="button">Сохранить статью как шаблон</button>
-            </div>
+            <div id="templates-save-bar" class="hidden"><button id="btn-templates-save-current" class="btn btn--secondary btn--sm" type="button">Сохранить статью как шаблон</button></div>
           </div>
           <div id="templates-list-container" class="templates-grid"></div>
         </div>
       </div>
 
-      <!-- Модальное окно: Редактирование сниппета -->
+      <!-- Редактирование сниппета -->
       <div id="snippet-edit-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="snippet-edit-title-head">
         <div class="modal__backdrop" data-close-modal="snippet-edit"></div>
         <div class="modal__panel">
           <div class="modal__head">
-            <div>
-              <h2 id="snippet-edit-title-head" class="modal__title">Редактировать сниппет</h2>
-              <p class="modal__subtitle">Можно обновить текст сразу во всех статьях, куда был вставлен этот сниппет.</p>
-            </div>
+            <div><h2 id="snippet-edit-title-head" class="modal__title">Редактировать сниппет</h2><p class="modal__subtitle">Обновляется сразу во всех активных статьях и личных шаблонах.</p></div>
             <button id="btn-close-snippet-edit" class="icon-btn" type="button" aria-label="Закрыть редактирование сниппета">✕</button>
           </div>
-          <div class="field-group">
-            <label class="field__label" for="snippet-edit-title">Название</label>
-            <input id="snippet-edit-title" class="input" type="text" maxlength="120" />
-          </div>
-          <div class="field-group">
-            <label class="field__label" for="snippet-edit-desc">Описание</label>
-            <input id="snippet-edit-desc" class="input" type="text" maxlength="240" placeholder="Необязательно" />
-          </div>
-          <div id="snippet-edit-text-wrap" class="field-group">
-            <label class="field__label" for="snippet-edit-text">Текст блока (HTML разрешён)</label>
-            <textarea id="snippet-edit-text" class="textarea textarea--code" style="min-height:110px;"></textarea>
-          </div>
+          <div class="field-group"><label class="field__label" for="snippet-edit-title">Название</label><input id="snippet-edit-title" class="input" type="text" maxlength="120" /></div>
+          <div class="field-group"><label class="field__label" for="snippet-edit-desc">Описание</label><input id="snippet-edit-desc" class="input" type="text" maxlength="240" placeholder="Необязательно" /></div>
+          <div id="snippet-edit-text-wrap" class="field-group"><label class="field__label" for="snippet-edit-text">Текст блока (HTML и {{переменные}} разрешены)</label><textarea id="snippet-edit-text" class="textarea textarea--code" style="min-height:110px;"></textarea></div>
           <p id="snippet-edit-note" class="section-hint hidden" style="margin-bottom:0;"></p>
-          <label class="check-option">
-            <input id="snippet-edit-propagate" type="checkbox" checked />
-            <span>Обновить во всех активных статьях и черновиках</span>
-          </label>
+          <label class="check-option"><input id="snippet-edit-propagate" type="checkbox" checked /><span>Обновить во всех активных статьях и шаблонах</span></label>
           <div class="modal__foot">
             <button id="btn-cancel-snippet-edit" class="btn btn--secondary" type="button">Отмена</button>
             <button id="btn-save-snippet-edit" class="btn btn--primary" type="button">Сохранить</button>
@@ -455,6 +486,6 @@
       <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
     </div>
 
-    <script type="module" src="app.js?v=16"></script>
+    <script type="module" src="app.js?v=17"></script>
   </body>
 </html>

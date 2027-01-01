@@ -1,11 +1,13 @@
-"""Публикация (direct/forward), InputMediaAnimation, ретрай 429 retry_after и фоновое обновление всех постов."""
+"""Публикация (direct/forward), подстановка умных переменных {{var}}, InputMediaAnimation и защита от 429."""
 
 import asyncio
 import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from typing import Any, TypeVar
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramRetryAfter
@@ -36,7 +38,7 @@ def compute_content_hash(
     media_lookup: dict[str, dict[str, Any]],
     article_settings: dict[str, Any],
 ) -> str:
-    """Детерминированный SHA-256 хэш статьи для защиты от лишних editMessageText."""
+    """Детерминированный SHA-256 хэш уже скомпилированной статьи (после подстановки переменных)."""
     media_fp = [
         {
             "id": ref.id,
@@ -60,7 +62,7 @@ def compute_content_hash(
 
 
 async def _call_with_retry_after(coro_factory: Callable[[], Awaitable[T]]) -> T:
-    """Повторяет запрос к Telegram Bot API при 429 Too Many Requests с паузой retry_after."""
+    """Повторяет запрос к Bot API при 429 Too Many Requests с ожиданием retry_after."""
     for attempt in range(1, TELEGRAM_RETRY_MAX_ATTEMPTS + 1):
         try:
             return await coro_factory()
@@ -73,8 +75,36 @@ async def _call_with_retry_after(coro_factory: Callable[[], Awaitable[T]]) -> T:
     raise RuntimeError("Недостижимая ветка _call_with_retry_after")
 
 
+def _build_resolved_variables(
+    *,
+    user_settings: dict[str, Any],
+    article_title: str,
+    channel_title: str = "",
+    channel_username: str = "",
+) -> dict[str, str]:
+    tz_name = str(user_settings.get("timezone") or "UTC")
+    try:
+        tz = ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        tz = timezone.utc
+
+    local_now = datetime.now(tz)
+    custom_vars = {
+        str(k): str(v)
+        for k, v in (user_settings.get("variables") or {}).items()
+    }
+    dynamic_vars = {
+        "date": local_now.strftime("%d.%m.%Y"),
+        "year": str(local_now.year),
+        "article_title": article_title,
+        "channel_title": channel_title or "Канал",
+        "channel_link": f"https://t.me/{channel_username}" if channel_username else "",
+    }
+    return {**custom_vars, **dynamic_vars}
+
+
 class TelegramPublisher:
-    """Управляет компиляцией, отправкой превью, публикацией и массовым обновлением с защитой от 429."""
+    """Управляет компиляцией с переменными, отправкой превью, публикацией и массовым обновлением."""
 
     def __init__(self, bot: Bot, db: Database, storage: MediaStorage, settings: Settings) -> None:
         self._bot = bot
@@ -111,11 +141,25 @@ class TelegramPublisher:
         return InputRichMessageMedia(id=media_id, media=input_media)
 
     async def compile_for_user(
-        self, user_id: int, article: dict[str, Any], *, target: str
+        self,
+        user_id: int,
+        article: dict[str, Any],
+        *,
+        target: str,
+        channel_title: str = "",
+        channel_username: str = "",
     ) -> tuple[CompiledArticle, dict[str, dict[str, Any]]]:
         blocks = article.get("blocks", [])
         media_lookup = await self._db.get_media_by_ids(collect_media_ids(blocks), user_id)
-        return compile_article_to_rich_html(blocks, media_lookup, target=target), media_lookup
+        user_settings = await self._db.get_user_settings(user_id)
+        variables = _build_resolved_variables(
+            user_settings=user_settings,
+            article_title=str(article.get("title") or ""),
+            channel_title=channel_title,
+            channel_username=channel_username,
+        )
+        compiled = compile_article_to_rich_html(blocks, media_lookup, target=target, variables=variables)
+        return compiled, media_lookup
 
     async def _to_input_rich_message(
         self, compiled: CompiledArticle, media_lookup: dict[str, dict[str, Any]], article_settings: dict[str, Any]
@@ -175,7 +219,13 @@ class TelegramPublisher:
         if delivery_mode not in {"direct", "forward"}:
             raise ValidationError("Недопустимый режим доставки")
         channel_title, channel_username = await self.verify_channel_access(user_id, channel_id)
-        compiled, media_lookup = await self.compile_for_user(user_id, article, target=("private" if delivery_mode == "forward" else "channel"))
+        compiled, media_lookup = await self.compile_for_user(
+            user_id,
+            article,
+            target=("private" if delivery_mode == "forward" else "channel"),
+            channel_title=channel_title,
+            channel_username=channel_username,
+        )
         article_settings = article.get("settings", {})
         rich_msg = await self._to_input_rich_message(compiled, media_lookup, article_settings)
         content_hash = compute_content_hash(compiled, media_lookup, article_settings)
@@ -219,9 +269,15 @@ class TelegramPublisher:
         if publication.get("delivery_mode") == "forward":
             raise ValidationError("Пересланный пост нельзя отредактировать в канале — опубликуйте новую версию.")
         channel_id, message_id = int(publication["channel_id"]), int(publication["message_id"])
-        await self.verify_channel_access(user_id, channel_id, require_edit=True)
+        channel_title, channel_username = await self.verify_channel_access(user_id, channel_id, require_edit=True)
 
-        compiled, media_lookup = await self.compile_for_user(user_id, article, target="channel")
+        compiled, media_lookup = await self.compile_for_user(
+            user_id,
+            article,
+            target="channel",
+            channel_title=channel_title,
+            channel_username=channel_username,
+        )
         article_settings = article.get("settings", {})
         new_hash = compute_content_hash(compiled, media_lookup, article_settings)
         if publication.get("content_hash") == new_hash and publication.get("status") == "active":
@@ -253,7 +309,6 @@ class TelegramPublisher:
     async def update_many_publications(
         self, user_id: int, article: dict[str, Any], publications: list[dict[str, Any]], *, send_report: bool = False
     ) -> tuple[dict[str, int], list[str]]:
-        """Последовательно обновляет несколько публикаций с троттлингом и ретраями 429."""
         outcomes = {"updated": 0, "unchanged": 0, "failed": 0}
         errors: list[str] = []
         for idx, pub in enumerate(publications):

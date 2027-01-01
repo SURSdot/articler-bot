@@ -1,4 +1,4 @@
-/** Генератор обложек в стиле швейцарского минимализма на HTML5 Canvas (шрифт Articulat CF + логотип Articler). */
+/** Генератор обложек на Canvas: швейцарские сетки, blur-фон фото и кастомное название канала/бренда. */
 
 export const COVER_TEMPLATES = [
   { id: "monochrome-light", label: "Светлая бумага" },
@@ -53,23 +53,35 @@ function drawTintedLogo(ctx, logoImg, x, y, size, tintColor) {
   ctx.drawImage(off, x, y, size, size);
 }
 
-function drawCoverBackgroundPhoto(ctx, photoImg, width, height) {
+function drawCoverBackgroundPhoto(ctx, photoImg, width, height, blurPx = 0) {
+  const safeBlur = Math.max(0, Math.min(24, Number(blurPx) || 0));
+  // Overscan компенсирует затемнение краёв при Gaussian blur
+  const overscan = safeBlur * 2;
+  const targetW = width + overscan * 2;
+  const targetH = height + overscan * 2;
+
   const imgRatio = photoImg.naturalWidth / photoImg.naturalHeight;
-  const targetRatio = width / height;
-  let drawW = width;
-  let drawH = height;
-  let offsetX = 0;
-  let offsetY = 0;
+  const targetRatio = targetW / targetH;
+  let drawW = targetW;
+  let drawH = targetH;
+  let offsetX = -overscan;
+  let offsetY = -overscan;
   if (imgRatio > targetRatio) {
-    drawH = height;
-    drawW = height * imgRatio;
-    offsetX = (width - drawW) / 2;
+    drawH = targetH;
+    drawW = targetH * imgRatio;
+    offsetX = -overscan + (targetW - drawW) / 2;
   } else {
-    drawW = width;
-    drawH = width / imgRatio;
-    offsetY = (height - drawH) / 2;
+    drawW = targetW;
+    drawH = targetW / imgRatio;
+    offsetY = -overscan + (targetH - drawH) / 2;
+  }
+
+  ctx.save();
+  if (safeBlur > 0 && "filter" in ctx) {
+    ctx.filter = `blur(${safeBlur}px)`;
   }
   ctx.drawImage(photoImg, offsetX, offsetY, drawW, drawH);
+  ctx.restore();
 }
 
 function wrapTextLines(ctx, text, maxWidth) {
@@ -102,14 +114,30 @@ function fitHeadline(ctx, text, maxWidth, maxHeight, initialSize, minSize, lineH
     size -= 4;
   }
   ctx.font = `700 ${minSize}px ${FONT_FAMILY}`;
-  return {
-    size: minSize,
-    lines: wrapTextLines(ctx, text, maxWidth).slice(0, 5),
-    lineHeight: minSize * lineHeightRatio,
-  };
+  return { size: minSize, lines: wrapTextLines(ctx, text, maxWidth).slice(0, 5), lineHeight: minSize * lineHeightRatio };
 }
 
-/** Отрисовывает обложку на переданном canvas по заданным параметрам. */
+function drawBrandMark(ctx, { brandMode, brandText, logoImg, x, y, size, color, scale }) {
+  if (brandMode === "none") return;
+  if (brandMode === "custom") {
+    const label = String(brandText || "").trim();
+    if (!label) return;
+    ctx.fillStyle = color;
+    ctx.font = `700 ${Math.round(28 * scale)}px ${FONT_FAMILY}`;
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, x, y + size / 2);
+    return;
+  }
+  if (logoImg) {
+    drawTintedLogo(ctx, logoImg, x, y, size, color);
+  }
+  ctx.fillStyle = color;
+  ctx.font = `800 ${Math.round(32 * scale)}px ${LOGO_FONT_FAMILY}`;
+  ctx.textBaseline = "middle";
+  ctx.fillText("Articler", x + (logoImg ? size + Math.round(14 * scale) : 0), y + size / 2);
+}
+
+/** Отрисовывает обложку на canvas с поддержкой blur и кастомного бренда/канала. */
 export async function renderCoverCanvas(canvas, options) {
   const {
     template = "monochrome-light",
@@ -117,7 +145,9 @@ export async function renderCoverCanvas(canvas, options) {
     title = "Заголовок статьи",
     rubric = "",
     meta = "",
-    showLogo = true,
+    brandMode = "articler",
+    brandText = "",
+    blurPx = 0,
     photoImg = null,
   } = options || {};
 
@@ -135,20 +165,18 @@ export async function renderCoverCanvas(canvas, options) {
 
   const scale = width / 1280;
   const pad = Math.round(72 * scale);
-  const logoImg = showLogo ? await getLogoImage() : null;
-
+  const logoImg = brandMode === "articler" ? await getLogoImage() : null;
   const isSplit = template === "split-grid";
   const isDark = template === "monochrome-dark" || template === "photo-overlay";
 
-  // 1. Фон
   if (template === "photo-overlay") {
     ctx.fillStyle = "#121212";
     ctx.fillRect(0, 0, width, height);
     if (photoImg) {
-      drawCoverBackgroundPhoto(ctx, photoImg, width, height);
+      drawCoverBackgroundPhoto(ctx, photoImg, width, height, blurPx * scale);
       const grad = ctx.createLinearGradient(0, 0, 0, height);
-      grad.addColorStop(0, "rgba(0,0,0,0.45)");
-      grad.addColorStop(1, "rgba(0,0,0,0.82)");
+      grad.addColorStop(0, "rgba(0,0,0,0.46)");
+      grad.addColorStop(1, "rgba(0,0,0,0.84)");
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, width, height);
     }
@@ -159,25 +187,25 @@ export async function renderCoverCanvas(canvas, options) {
     ctx.fillStyle = "#FFFFFF";
     ctx.fillRect(leftW, 0, width - leftW, height);
 
-    // Левая колонка: логотип, рубрика, мета
-    if (showLogo && logoImg) {
-      drawTintedLogo(ctx, logoImg, Math.round(pad * 0.8), pad, Math.round(38 * scale), "#FFFFFF");
-      ctx.fillStyle = "#FFFFFF";
-      ctx.font = `800 ${Math.round(34 * scale)}px ${LOGO_FONT_FAMILY}`;
-      ctx.textBaseline = "middle";
-      ctx.fillText("Articler", Math.round(pad * 0.8 + 52 * scale), pad + Math.round(19 * scale));
-    }
+    drawBrandMark(ctx, {
+      brandMode,
+      brandText,
+      logoImg,
+      x: Math.round(pad * 0.8),
+      y: pad,
+      size: Math.round(36 * scale),
+      color: "#FFFFFF",
+      scale,
+    });
 
     if (rubric.trim()) {
       ctx.fillStyle = "#FFFFFF";
       ctx.font = `600 ${Math.round(28 * scale)}px ${FONT_FAMILY}`;
       ctx.textBaseline = "top";
-      const rLines = wrapTextLines(ctx, rubric.trim(), leftW - Math.round(pad * 1.4));
-      rLines.slice(0, 3).forEach((ln, i) => {
+      wrapTextLines(ctx, rubric.trim(), leftW - Math.round(pad * 1.4)).slice(0, 3).forEach((ln, i) => {
         ctx.fillText(ln, Math.round(pad * 0.8), height - pad - Math.round(140 * scale) + i * Math.round(36 * scale));
       });
     }
-
     if (meta.trim()) {
       ctx.fillStyle = "#B3B3B3";
       ctx.font = `400 ${Math.round(20 * scale)}px ${FONT_FAMILY}`;
@@ -185,7 +213,6 @@ export async function renderCoverCanvas(canvas, options) {
       ctx.fillText(meta.trim(), Math.round(pad * 0.8), height - pad);
     }
 
-    // Правая колонка: конструктивная линия + крупный заголовок
     const rx = leftW + Math.round(pad * 0.85);
     const rw = width - rx - Math.round(pad * 0.85);
     ctx.fillStyle = "#000000";
@@ -196,8 +223,6 @@ export async function renderCoverCanvas(canvas, options) {
     ctx.textBaseline = "top";
     const startY = pad + Math.round(36 * scale);
     fitted.lines.forEach((ln, i) => ctx.fillText(ln, rx, startY + i * fitted.lineHeight));
-
-    ctx.fillStyle = "#000000";
     ctx.fillRect(rx, height - pad - Math.round(2 * scale), rw, Math.max(1, Math.round(2 * scale)));
     return;
   } else {
@@ -209,47 +234,30 @@ export async function renderCoverCanvas(canvas, options) {
   const fgMuted = isDark ? "#B8B8B8" : "#525252";
   const ruleColor = isDark ? "rgba(255,255,255,0.28)" : "rgba(0,0,0,0.2)";
 
-  // 2. Верхняя полоса: логотип + рубрика + конструктивная линия
-  let topCursorY = pad;
   const logoSize = Math.round(36 * scale);
-  if (showLogo && logoImg) {
-    drawTintedLogo(ctx, logoImg, pad, topCursorY, logoSize, fg);
-    ctx.fillStyle = fg;
-    ctx.font = `800 ${Math.round(32 * scale)}px ${LOGO_FONT_FAMILY}`;
-    ctx.textBaseline = "middle";
-    ctx.fillText("Articler", pad + logoSize + Math.round(14 * scale), topCursorY + logoSize / 2);
-  }
+  drawBrandMark(ctx, { brandMode, brandText, logoImg, x: pad, y: pad, size: logoSize, color: fg, scale });
 
   if (rubric.trim()) {
     ctx.fillStyle = fgMuted;
     ctx.font = `600 ${Math.round(22 * scale)}px ${FONT_FAMILY}`;
     ctx.textBaseline = "middle";
     ctx.textAlign = "right";
-    ctx.fillText(rubric.trim(), width - pad, topCursorY + logoSize / 2);
+    ctx.fillText(rubric.trim(), width - pad, pad + logoSize / 2);
     ctx.textAlign = "left";
   }
 
-  const topRuleY = topCursorY + logoSize + Math.round(24 * scale);
+  const topRuleY = pad + logoSize + Math.round(24 * scale);
   ctx.fillStyle = fg;
   ctx.fillRect(pad, topRuleY, width - pad * 2, Math.max(2, Math.round(2 * scale)));
 
-  // 3. Основной заголовок
   const bottomZoneH = Math.round(68 * scale);
   const availH = height - topRuleY - pad - bottomZoneH - Math.round(36 * scale);
-  const fitted = fitHeadline(
-    ctx,
-    title || "Заголовок статьи",
-    width - pad * 2,
-    availH,
-    Math.round(98 * scale),
-    Math.round(36 * scale)
-  );
+  const fitted = fitHeadline(ctx, title || "Заголовок статьи", width - pad * 2, availH, Math.round(98 * scale), Math.round(36 * scale));
   ctx.fillStyle = fg;
   ctx.textBaseline = "top";
   const textStartY = topRuleY + Math.round(42 * scale);
   fitted.lines.forEach((ln, i) => ctx.fillText(ln, pad, textStartY + i * fitted.lineHeight));
 
-  // 4. Нижняя линия + подпись/дата
   const bottomRuleY = height - pad - Math.round(38 * scale);
   ctx.fillStyle = ruleColor;
   ctx.fillRect(pad, bottomRuleY, width - pad * 2, Math.max(1, Math.round(1.5 * scale)));
@@ -265,10 +273,7 @@ export async function renderCoverCanvas(canvas, options) {
 export function canvasToPngFile(canvas, filename = "articler-cover.png") {
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
-      if (!blob) {
-        reject(new Error("Не удалось сформировать PNG обложки"));
-        return;
-      }
+      if (!blob) { reject(new Error("Не удалось сформировать PNG обложки")); return; }
       resolve(new File([blob], filename, { type: "image/png", lastModified: Date.now() }));
     }, "image/png");
   });
@@ -278,14 +283,8 @@ export function loadPhotoFileForCover(file) {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(objectUrl);
-      resolve(img);
-    };
-    img.onerror = (err) => {
-      URL.revokeObjectURL(objectUrl);
-      reject(err);
-    };
+    img.onload = () => { URL.revokeObjectURL(objectUrl); resolve(img); };
+    img.onerror = (err) => { URL.revokeObjectURL(objectUrl); reject(err); };
     img.src = objectUrl;
   });
 }

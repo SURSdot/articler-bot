@@ -1,4 +1,4 @@
-"""Хранилище загруженных медиафайлов: Supabase Storage с защитой от тихого fallback на HF Spaces."""
+"""Хранилище медиафайлов: Supabase Storage с проверкой ключа/бакета при старте и защитой от эфемерного диска."""
 
 import logging
 import os
@@ -25,12 +25,13 @@ class MediaStorage(Protocol):
 
 
 class SupabaseMediaStorage:
-    """Клиент Supabase Storage REST API с поддержкой sb_secret_* и legacy service_role ключей."""
+    """Клиент Supabase Storage REST API с health-check при старте."""
 
     def __init__(self, settings: Settings) -> None:
         self._base_url = settings.supabase_url.rstrip("/")
         self._secret_key = settings.supabase_secret_key
         self._bucket = settings.supabase_storage_bucket
+        self._require = settings.require_supabase_storage
         self._timeout = float(settings.request_timeout_seconds)
         self._session: aiohttp.ClientSession | None = None
 
@@ -43,14 +44,40 @@ class SupabaseMediaStorage:
             headers["Authorization"] = f"Bearer {self._secret_key}"
         return headers
 
+    def _bucket_url(self) -> str:
+        return f"{self._base_url}/storage/v1/bucket/{quote(self._bucket, safe='')}"
+
     def _object_url(self, storage_key: str) -> str:
         safe_bucket = quote(self._bucket, safe="")
         safe_key = quote(storage_key, safe="/")
         return f"{self._base_url}/storage/v1/object/{safe_bucket}/{safe_key}"
 
+    async def _verify_bucket_access(self) -> None:
+        if self._session is None:
+            return
+        try:
+            async with self._session.get(self._bucket_url(), headers=self._auth_headers()) as resp:
+                if resp.status == 200:
+                    logger.info("Supabase Storage проверен: бакет '%s' доступен", self._bucket)
+                    return
+                body = (await resp.text())[:200]
+                if resp.status in {401, 403}:
+                    msg = f"Supabase Storage: неверный SUPABASE_SECRET_KEY или недостаточно прав ({resp.status}): {body}"
+                elif resp.status in {400, 404}:
+                    msg = f"Supabase Storage: бакет '{self._bucket}' не найден ({resp.status}): {body}"
+                else:
+                    msg = f"Supabase Storage вернул HTTP {resp.status} при проверке бакета: {body}"
+        except aiohttp.ClientError as exc:
+            msg = f"Supabase Storage недоступен при старте: {exc}"
+
+        if self._require:
+            raise RuntimeError(msg)
+        logger.error(msg)
+
     async def startup(self) -> None:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=self._timeout))
+        await self._verify_bucket_access()
 
     async def shutdown(self) -> None:
         if self._session is not None and not self._session.closed:
@@ -132,7 +159,7 @@ class LocalMediaStorage:
 
 
 def create_media_storage(settings: Settings) -> MediaStorage:
-    """Выбирает реализацию хранилища и явно предупреждает о риске эфемерного диска на HF Spaces."""
+    """Выбирает реализацию хранилища и предупреждает об эфемерном диске на HF Spaces."""
     if settings.use_supabase_storage:
         logger.info("Хранилище медиа: Supabase Storage (bucket=%s)", settings.supabase_storage_bucket)
         return SupabaseMediaStorage(settings)

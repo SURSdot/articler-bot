@@ -1,4 +1,4 @@
-"""FastAPI REST API (Hardening: фоновый update_all с retry_after, автоснимки, GIF/animation)."""
+"""FastAPI REST API (настройки профиля/таймзоны/переменных, календарь, пропагация сниппетов в статьи и шаблоны)."""
 
 import asyncio
 import hmac
@@ -8,6 +8,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot, Dispatcher
 from aiogram.types import Update
@@ -49,13 +50,20 @@ mimetypes.add_type("font/woff2", ".woff2")
 
 logger = logging.getLogger(__name__)
 SAFE_FILENAME_PATTERN = re.compile(r"[^A-Za-z0-9._-]+")
-# Храним ссылки на фоновые задачи, чтобы сборщик мусора не уничтожил их до завершения
+VAR_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_]{1,40}$")
+MAX_CUSTOM_VARIABLES = 30
+MAX_CUSTOM_VAR_VALUE_LEN = 500
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 
 
 class ArticleSettingsPayload(BaseModel):
     is_rtl: bool = False
     skip_entity_detection: bool = False
+
+
+class UserSettingsUpdatePayload(BaseModel):
+    timezone: str = Field(default="UTC", min_length=1, max_length=64)
+    variables: dict[str, str] = Field(default_factory=dict)
 
 
 class ArticleCreatePayload(BaseModel):
@@ -131,6 +139,7 @@ class ChannelConnectPayload(BaseModel):
 
 class CompilePayload(BaseModel):
     target: str = Field(default="channel", pattern="^(private|channel)$")
+    channel_id: int | None = None
 
 
 def _safe_disposition_name(raw_name: str) -> str:
@@ -148,7 +157,7 @@ def create_api_app(
     emoji_service: EmojiService,
     lifespan: Any = None,
 ) -> FastAPI:
-    app = FastAPI(title="Articler API", version="2.2.0", lifespan=lifespan)
+    app = FastAPI(title="Articler API", version="2.3.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def proxy_auth_middleware(request: Request, call_next: Any) -> Any:
@@ -226,9 +235,11 @@ def create_api_app(
 
     @app.get("/api/me")
     async def get_me(user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        user_settings = await db.get_user_settings(user.id)
         return {
             "ok": True,
             "user": {"id": user.id, "first_name": user.first_name, "last_name": user.last_name, "username": user.username},
+            "settings": user_settings,
             "limits": {
                 "max_chars": RICH_MESSAGE_MAX_CHARS, "fold_chars": RICH_MESSAGE_FOLD_CHARS,
                 "max_blocks": RICH_MESSAGE_MAX_BLOCKS, "max_media": RICH_MESSAGE_MAX_MEDIA,
@@ -236,6 +247,51 @@ def create_api_app(
                 "trash_retention_days": TRASH_RETENTION_DAYS,
             },
         }
+
+    # --- Настройки профиля (часовой пояс и умные переменные) ---
+
+    @app.get("/api/settings")
+    async def get_user_settings(user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        return {"ok": True, "settings": await db.get_user_settings(user.id)}
+
+    @app.put("/api/settings")
+    async def update_user_settings(payload: UserSettingsUpdatePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        tz_name = payload.timezone.strip()
+        try:
+            ZoneInfo(tz_name)
+        except ZoneInfoNotFoundError as exc:
+            raise ValidationError(f"Неизвестный часовой пояс IANA: {tz_name}") from exc
+
+        if len(payload.variables) > MAX_CUSTOM_VARIABLES:
+            raise ValidationError(f"Можно сохранить не более {MAX_CUSTOM_VARIABLES} переменных")
+
+        cleaned_vars: dict[str, str] = {}
+        for raw_key, raw_val in payload.variables.items():
+            key = raw_key.strip()
+            if not VAR_KEY_PATTERN.match(key):
+                raise ValidationError(f"Некорректное имя переменной '{key}' (разрешены латиница, цифры и _)")
+            val = str(raw_val).strip()
+            if len(val) > MAX_CUSTOM_VAR_VALUE_LEN:
+                raise ValidationError(f"Значение переменной '{key}' длиннее {MAX_CUSTOM_VAR_VALUE_LEN} символов")
+            cleaned_vars[key] = val
+
+        saved = await db.upsert_user_settings(user.id, tz_name, cleaned_vars)
+        return {"ok": True, "settings": saved}
+
+    # --- Контент-календарь ---
+
+    @app.get("/api/calendar")
+    async def get_calendar(
+        start: datetime = Query(...),
+        end: datetime = Query(...),
+        user: TelegramUser = Depends(current_user),
+    ) -> dict[str, Any]:
+        start_utc = (start if start.tzinfo else start.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+        end_utc = (end if end.tzinfo else end.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+        if end_utc < start_utc or (end_utc - start_utc).days > 93:
+            raise ValidationError("Некорректный диапазон календаря (допустимо до 93 дней)")
+        data = await db.list_calendar_items(user.id, start_utc, end_utc)
+        return {"ok": True, **data}
 
     # --- Статьи ---
 
@@ -315,10 +371,16 @@ def create_api_app(
     @app.put("/api/snippets/{snippet_id}")
     async def update_snippet(snippet_id: str, payload: SnippetUpdatePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         updated = await db.update_snippet(snippet_id=snippet_id, user_id=user.id, title=payload.title.strip(), description=payload.description.strip(), blocks=payload.blocks)
-        propagated_count = 0
+        stats = {"articles": 0, "templates": 0, "total": 0}
         if payload.propagate and updated["kind"] == "snippet":
-            propagated_count = await db.propagate_snippet_to_articles(snippet_id=snippet_id, user_id=user.id, new_blocks=updated["blocks"])
-        return {"ok": True, "item": updated, "propagated_count": propagated_count}
+            stats = await db.propagate_snippet_to_targets(snippet_id=snippet_id, user_id=user.id, new_blocks=updated["blocks"])
+        return {
+            "ok": True,
+            "item": updated,
+            "propagated_count": stats["total"],
+            "propagated_articles": stats["articles"],
+            "propagated_templates": stats["templates"],
+        }
 
     @app.delete("/api/snippets/{snippet_id}")
     async def delete_snippet(snippet_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
@@ -349,7 +411,22 @@ def create_api_app(
 
     @app.post("/api/articles/{article_id}/compile")
     async def compile_article(article_id: str, payload: CompilePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
-        compiled, _ = await publisher.compile_for_user(user.id, await db.get_article(article_id, user.id), target=payload.target)
+        ch_title, ch_username = "", ""
+        channels = await db.list_channels(user.id)
+        if payload.channel_id:
+            match = next((c for c in channels if c["chat_id"] == payload.channel_id), None)
+            if match:
+                ch_title, ch_username = match["title"], match.get("username", "")
+        elif channels:
+            ch_title, ch_username = channels[0]["title"], channels[0].get("username", "")
+
+        compiled, _ = await publisher.compile_for_user(
+            user.id,
+            await db.get_article(article_id, user.id),
+            target=payload.target,
+            channel_title=ch_title,
+            channel_username=ch_username,
+        )
         return {"ok": True, "html": compiled.html, "plain_text_len": compiled.plain_text_len, "block_count": compiled.block_count, "media_count": len(compiled.media_refs), "warnings": compiled.warnings}
 
     @app.post("/api/articles/{article_id}/preview")
@@ -380,8 +457,6 @@ def create_api_app(
         editable = [p for p in article.get("publications", []) if p["status"] == "active" and p["delivery_mode"] == "direct"]
         if not editable:
             raise ValidationError("Нет активных редактируемых публикаций")
-
-        # Если публикаций много — уводим обновление в фон, чтобы не упереться в таймаут прокси или 429
         if len(editable) > UPDATE_ALL_SYNC_THRESHOLD:
             task = asyncio.create_task(publisher.update_many_publications(user.id, article, editable, send_report=True))
             _BACKGROUND_TASKS.add(task)
@@ -409,8 +484,14 @@ def create_api_app(
         scheduled_utc = dt.astimezone(timezone.utc)
         if scheduled_utc <= datetime.now(timezone.utc):
             raise ValidationError("Выберите время публикации в будущем")
-        channel_title, _ = await publisher.verify_channel_access(user.id, payload.channel_id)
-        await publisher.compile_for_user(user.id, article, target=("private" if payload.delivery_mode == "forward" else "channel"))
+        channel_title, channel_username = await publisher.verify_channel_access(user.id, payload.channel_id)
+        await publisher.compile_for_user(
+            user.id,
+            article,
+            target=("private" if payload.delivery_mode == "forward" else "channel"),
+            channel_title=channel_title,
+            channel_username=channel_username,
+        )
         scheduled = await db.create_scheduled_post(article_id=article_id, user_id=user.id, channel_id=payload.channel_id, channel_title=channel_title, scheduled_for=scheduled_utc, disable_notification=payload.disable_notification, protect_content=payload.protect_content, delivery_mode=payload.delivery_mode)
         return {"ok": True, "scheduled": scheduled, "article": await db.get_article(article_id, user.id, include_relations=True)}
 

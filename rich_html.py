@@ -1,4 +1,4 @@
-"""Компилятор блоков статьи в безопасный Telegram Rich HTML (Bot API 10.5, включая animation/GIF)."""
+"""Компилятор блоков статьи в Telegram Rich HTML + подстановка умных переменных {{var}}."""
 
 import html
 import re
@@ -30,6 +30,7 @@ MEDIA_ID_PATTERN: Final[re.Pattern[str]] = re.compile(rf"^[A-Za-z0-9_-]{{1,{MEDI
 TIME_FORMAT_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[rwDdTt]{1,4}$")
 EMOJI_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\d{1,25}$")
 TAG_STRIP_PATTERN: Final[re.Pattern[str]] = re.compile(r"<[^>]+>")
+VAR_PLACEHOLDER_PATTERN: Final[re.Pattern[str]] = re.compile(r"\{\{([A-Za-z0-9_]{1,40})\}\}")
 
 INLINE_TAG_ALIASES: Final[dict[str, str]] = {
     "b": "b", "strong": "b", "i": "i", "em": "i", "u": "u", "ins": "u",
@@ -45,16 +46,12 @@ SLIDESHOW_ALLOWED_TYPES: Final[frozenset[str]] = frozenset({"photo", "video", "a
 
 @dataclass(frozen=True, slots=True)
 class MediaRef:
-    """Ссылка на медиа из библиотеки пользователя для InputRichMessageMedia."""
-
     id: str
     media_kind: str
 
 
 @dataclass(slots=True)
 class CompiledArticle:
-    """Скомпилированный Rich HTML с метриками и предупреждениями."""
-
     html: str
     plain_text_len: int
     block_count: int
@@ -85,6 +82,79 @@ def _escape_attr(value: str) -> str:
 
 def _escape_text(value: str) -> str:
     return html.escape(value, quote=False)
+
+
+def _apply_vars_to_text(raw: str, variables: dict[str, str], *, escape_html: bool = True) -> str:
+    if not raw or not variables or "{{" not in raw:
+        return raw
+
+    def repl(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in variables:
+            return match.group(0)
+        val = str(variables[key])
+        return html.escape(val, quote=False) if escape_html else val
+
+    return VAR_PLACEHOLDER_PATTERN.sub(repl, raw)
+
+
+def substitute_variables_in_blocks(
+    blocks: list[dict[str, Any]], variables: dict[str, str]
+) -> list[dict[str, Any]]:
+    """Подставляет известные переменные {{key}} в копии блоков, не затрагивая блоки code и math."""
+    if not variables:
+        return blocks
+    result: list[dict[str, Any]] = []
+    for raw_block in blocks:
+        if not isinstance(raw_block, dict):
+            result.append(raw_block)
+            continue
+        btype = str(raw_block.get("type", ""))
+        if btype in {"code", "math"}:
+            result.append(raw_block)
+            continue
+
+        block = dict(raw_block)
+        for text_key in ("text", "summary", "credit", "caption"):
+            if isinstance(block.get(text_key), str):
+                block[text_key] = _apply_vars_to_text(block[text_key], variables, escape_html=True)
+
+        if isinstance(block.get("url"), str):
+            block["url"] = _apply_vars_to_text(block["url"], variables, escape_html=False)
+
+        if btype in {"bullet_list", "ordered_list"} and isinstance(block.get("items"), list):
+            block["items"] = [
+                _apply_vars_to_text(str(it), variables, escape_html=True) if not isinstance(it, dict) else it
+                for it in block["items"]
+            ]
+        elif btype == "checklist" and isinstance(block.get("items"), list):
+            block["items"] = [
+                {**it, "text": _apply_vars_to_text(str(it.get("text", "")), variables, escape_html=True)}
+                if isinstance(it, dict)
+                else it
+                for it in block["items"]
+            ]
+        elif btype == "table" and isinstance(block.get("rows"), list):
+            block["rows"] = [
+                [_apply_vars_to_text(str(cell), variables, escape_html=True) for cell in row]
+                if isinstance(row, list)
+                else row
+                for row in block["rows"]
+            ]
+        elif btype == "buttons" and isinstance(block.get("buttons"), list):
+            block["buttons"] = [
+                {
+                    **btn,
+                    "text": _apply_vars_to_text(str(btn.get("text", "")), variables, escape_html=False),
+                    "value": _apply_vars_to_text(str(btn.get("value", "")), variables, escape_html=False),
+                }
+                if isinstance(btn, dict)
+                else btn
+                for btn in block["buttons"]
+            ]
+
+        result.append(block)
+    return result
 
 
 class _TelegramInlineSanitizer(HTMLParser):
@@ -147,7 +217,6 @@ class _TelegramInlineSanitizer(HTMLParser):
 
 
 def sanitize_inline_html(raw: str) -> str:
-    """Очищает инлайн-разметку, сохраняя только поддерживаемые Telegram теги."""
     if not raw:
         return ""
     sanitizer = _TelegramInlineSanitizer()
@@ -162,7 +231,6 @@ def _estimate_plain_text_len(rich_html: str) -> int:
 
 
 def collect_media_ids(blocks: list[dict[str, Any]]) -> list[str]:
-    """Собирает все media_id из блоков статьи для пакетной загрузки из БД."""
     ids: list[str] = []
     for block in blocks:
         btype = str(block.get("type", ""))
@@ -183,7 +251,6 @@ def _resolve_media_src(
     *, media_id: str, external_url: str, expected_kind: str,
     media_lookup: dict[str, dict[str, Any]], media_refs: dict[str, MediaRef],
 ) -> tuple[str, str]:
-    """Возвращает (src, resolved_kind); по спеке Bot API 10.5 animation ссылается через tg://video?id=."""
     if media_id:
         if not MEDIA_ID_PATTERN.match(media_id):
             raise ValidationError(f"Некорректный идентификатор медиа: {media_id}")
@@ -211,7 +278,6 @@ def _render_single_media_tag(src: str, kind: str, *, spoiler: bool = False) -> s
     if kind == "photo":
         return f'<img src="{safe_src}"{spoiler_attr}/>'
     if kind in {"video", "animation"}:
-        # По спецификации Bot API 10.x тег <video> обслуживает и video, и animation (GIF)
         return f'<video src="{safe_src}"{spoiler_attr}></video>'
     if kind == "audio":
         return f'<audio src="{safe_src}"></audio>'
@@ -301,18 +367,24 @@ def _compile_table(block: dict[str, Any]) -> tuple[str, int]:
 
 
 def compile_article_to_rich_html(
-    blocks: list[dict[str, Any]], media_lookup: dict[str, dict[str, Any]], *, target: str = "private"
+    blocks: list[dict[str, Any]],
+    media_lookup: dict[str, dict[str, Any]],
+    *,
+    target: str = "private",
+    variables: dict[str, str] | None = None,
 ) -> CompiledArticle:
-    """Компилирует массив блоков статьи в валидный Telegram Rich HTML."""
+    """Компилирует массив блоков статьи в валидный Telegram Rich HTML с подстановкой переменных."""
     if not isinstance(blocks, list) or not blocks:
         raise ValidationError("Статья должна содержать хотя бы один блок")
+
+    prepared_blocks = substitute_variables_in_blocks(blocks, variables) if variables else blocks
 
     html_parts: list[str] = []
     media_refs: dict[str, MediaRef] = {}
     warnings: list[str] = []
     block_count = 0
 
-    for idx, block in enumerate(blocks, start=1):
+    for idx, block in enumerate(prepared_blocks, start=1):
         if not isinstance(block, dict):
             raise ValidationError(f"Блок #{idx} имеет некорректный формат")
         btype = str(block.get("type", "")).strip()

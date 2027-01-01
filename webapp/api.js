@@ -32,6 +32,12 @@ async function request(path, options = {}) {
 
 export const api = {
   getMe: () => request("/api/me"),
+  getSettings: () => request("/api/settings"),
+  updateSettings: (data) => request("/api/settings", { method: "PUT", body: JSON.stringify(data) }),
+  getCalendar: (startIso, endIso) => {
+    const params = new URLSearchParams({ start: startIso, end: endIso });
+    return request(`/api/calendar?${params.toString()}`);
+  },
   listArticles: ({ limit = 50, offset = 0, status = "all", search = "" } = {}) => {
     const params = new URLSearchParams({ limit: String(limit), offset: String(offset), status });
     if (search.trim()) params.set("search", search.trim());
@@ -51,54 +57,30 @@ export const api = {
   duplicateArticle: (id) => request(`/api/articles/${encodeURIComponent(id)}/duplicate`, { method: "POST" }),
   listRevisions: (id) => request(`/api/articles/${encodeURIComponent(id)}/revisions`),
   createRevision: (id, reason = "manual") =>
-    request(`/api/articles/${encodeURIComponent(id)}/revisions`, {
-      method: "POST",
-      body: JSON.stringify({ reason }),
-    }),
+    request(`/api/articles/${encodeURIComponent(id)}/revisions`, { method: "POST", body: JSON.stringify({ reason }) }),
   restoreRevision: (id, revId) =>
-    request(`/api/articles/${encodeURIComponent(id)}/revisions/${encodeURIComponent(revId)}/restore`, {
-      method: "POST",
-    }),
-  compileArticle: (id, target = "channel") =>
+    request(`/api/articles/${encodeURIComponent(id)}/revisions/${encodeURIComponent(revId)}/restore`, { method: "POST" }),
+  compileArticle: (id, target = "channel", channelId = null) =>
     request(`/api/articles/${encodeURIComponent(id)}/compile`, {
       method: "POST",
-      body: JSON.stringify({ target }),
+      body: JSON.stringify({ target, channel_id: channelId }),
     }),
   sendPreview: (id) => request(`/api/articles/${encodeURIComponent(id)}/preview`, { method: "POST" }),
   publishArticle: (id, payload) =>
-    request(`/api/articles/${encodeURIComponent(id)}/publish`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  unlinkPublication: (pubId) =>
-    request(`/api/publications/${encodeURIComponent(pubId)}`, { method: "DELETE" }),
-  listScheduled: (articleId = "") => {
-    const qs = articleId ? `?article_id=${encodeURIComponent(articleId)}` : "";
-    return request(`/api/scheduled${qs}`);
-  },
+    request(`/api/articles/${encodeURIComponent(id)}/publish`, { method: "POST", body: JSON.stringify(payload) }),
+  unlinkPublication: (pubId) => request(`/api/publications/${encodeURIComponent(pubId)}`, { method: "DELETE" }),
+  listScheduled: (articleId = "") => request(`/api/scheduled${articleId ? `?article_id=${encodeURIComponent(articleId)}` : ""}`),
   scheduleArticle: (id, payload) =>
-    request(`/api/articles/${encodeURIComponent(id)}/schedule`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  cancelScheduled: (scheduleId) =>
-    request(`/api/scheduled/${encodeURIComponent(scheduleId)}`, { method: "DELETE" }),
-  listSnippets: (kind = "") => {
-    const qs = kind ? `?kind=${encodeURIComponent(kind)}` : "";
-    return request(`/api/snippets${qs}`);
-  },
+    request(`/api/articles/${encodeURIComponent(id)}/schedule`, { method: "POST", body: JSON.stringify(payload) }),
+  cancelScheduled: (scheduleId) => request(`/api/scheduled/${encodeURIComponent(scheduleId)}`, { method: "DELETE" }),
+  listSnippets: (kind = "") => request(`/api/snippets${kind ? `?kind=${encodeURIComponent(kind)}` : ""}`),
   createSnippet: (data) => request("/api/snippets", { method: "POST", body: JSON.stringify(data) }),
-  updateSnippet: (id, data) =>
-    request(`/api/snippets/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(data) }),
+  updateSnippet: (id, data) => request(`/api/snippets/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(data) }),
   deleteSnippet: (id) => request(`/api/snippets/${encodeURIComponent(id)}`, { method: "DELETE" }),
   createArticleFromSnippet: (snippetId, title = "") =>
-    request(`/api/articles/from-snippet/${encodeURIComponent(snippetId)}`, {
-      method: "POST",
-      body: JSON.stringify({ title }),
-    }),
+    request(`/api/articles/from-snippet/${encodeURIComponent(snippetId)}`, { method: "POST", body: JSON.stringify({ title }) }),
   listChannels: () => request("/api/channels"),
-  connectChannel: (identifier) =>
-    request("/api/channels", { method: "POST", body: JSON.stringify({ identifier }) }),
+  connectChannel: (identifier) => request("/api/channels", { method: "POST", body: JSON.stringify({ identifier }) }),
   deleteChannel: (chatId) => request(`/api/channels/${encodeURIComponent(chatId)}`, { method: "DELETE" }),
   listMedia: (limit = 50, offset = 0) => request(`/api/media?limit=${limit}&offset=${offset}`),
   uploadMedia: (file, title = "") => {
@@ -109,8 +91,6 @@ export const api = {
   },
   deleteMedia: (id) => request(`/api/media/${encodeURIComponent(id)}`, { method: "DELETE" }),
   listEmojiPacks: () => request("/api/emoji/packs"),
-  addEmojiPack: (url) =>
-    request("/api/emoji/packs", { method: "POST", body: JSON.stringify({ url }) }),
-  deleteEmojiPack: (shortName) =>
-    request(`/api/emoji/packs/${encodeURIComponent(shortName)}`, { method: "DELETE" }),
+  addEmojiPack: (url) => request("/api/emoji/packs", { method: "POST", body: JSON.stringify({ url }) }),
+  deleteEmojiPack: (shortName) => request(`/api/emoji/packs/${encodeURIComponent(shortName)}`, { method: "DELETE" }),
 };
