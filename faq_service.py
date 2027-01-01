@@ -1,4 +1,4 @@
-"""Загрузка, поиск и форматирование модульного FAQ для Telegram-бота и REST API."""
+"""Загрузка, поиск и форматирование модульного FAQ (нативный Telegram Rich HTML + fallback + API)."""
 
 import html
 import json
@@ -10,11 +10,12 @@ from typing import Any, Final
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
-from config import BASE_DIR
+from config import BASE_DIR, RICH_MESSAGE_MAX_CHARS
 
 FAQ_DATA_PATH: Final[Path] = BASE_DIR / "faq_data.json"
 TELEGRAM_HTML_MAX_CHARS: Final[int] = 4_000
 FAQ_SEARCH_MAX_RESULTS: Final[int] = 8
+FAQ_RICH_BUTTONS_PER_ROW: Final[int] = 2
 _INLINE_CODE_RE: Final[re.Pattern[str]] = re.compile(r"`([^`\n]+)`")
 
 
@@ -35,16 +36,54 @@ class FaqCategory:
     items: tuple[FaqItem, ...]
 
 
+def _escape_attr(value: str) -> str:
+    return html.escape(value, quote=True)
+
+
 def _format_inline_code_html(raw_text: str) -> str:
     """Безопасно экранирует HTML и подсвечивает фрагменты в обратных кавычках как <code>."""
     escaped = html.escape(raw_text, quote=False)
     return _INLINE_CODE_RE.sub(r"<code>\1</code>", escaped)
 
 
+def _format_rich_body_html(raw_text: str) -> str:
+    return _format_inline_code_html(raw_text).replace("\n", "<br/>")
+
+
 def _clip_html(text: str, limit: int = TELEGRAM_HTML_MAX_CHARS) -> str:
     if len(text) <= limit:
         return text
     return text[: limit - 1] + "…"
+
+
+def _rich_cb_button(label: str, data: str, *, style: str = "default") -> str:
+    style_attr = f' style="{style}"' if style and style != "default" else ""
+    return f'<tg-button type="callback_data"{style_attr} data="{_escape_attr(data)}">{html.escape(label, quote=False)}</tg-button>'
+
+
+def _rich_webapp_button(label: str, url: str, *, style: str = "primary") -> str:
+    style_attr = f' style="{style}"' if style and style != "default" else ""
+    return f'<tg-button type="web_app"{style_attr} url="{_escape_attr(url)}">{html.escape(label, quote=False)}</tg-button>'
+
+
+def _rich_button_row(buttons: list[str], *, align: str = "center") -> str:
+    if not buttons:
+        return ""
+    return f'<tg-button-row align="{align}">{"".join(buttons)}</tg-button-row>'
+
+
+def _chunk_buttons(buttons: list[str], per_row: int = FAQ_RICH_BUTTONS_PER_ROW) -> list[str]:
+    rows: list[str] = []
+    for idx in range(0, len(buttons), per_row):
+        rows.append(_rich_button_row(buttons[idx: idx + per_row], align="center"))
+    return rows
+
+
+def _render_details_item(item: FaqItem, *, is_open: bool = False) -> str:
+    open_attr = " open" if is_open else ""
+    summary = html.escape(item.q, quote=False)
+    body = _format_rich_body_html(item.a)
+    return f"<details{open_attr}><summary>{summary}</summary><p>{body}</p></details>"
 
 
 @lru_cache(maxsize=1)
@@ -136,6 +175,175 @@ def search_faq(
 
     scored.sort(key=lambda entry: entry[0], reverse=True)
     return [(cat, item) for _, cat, item in scored[:limit]]
+
+
+# ---------------------------------------------------------------------------
+# Нативный Telegram Rich HTML (sendRichMessage / edit_message_text)
+# ---------------------------------------------------------------------------
+
+
+def render_faq_home_rich_html(
+    *,
+    include_author: bool,
+    webapp_url: str,
+    include_studio_btn: bool,
+) -> str:
+    """Компактный интерактивный главный экран FAQ в формате нативной статьи."""
+    categories = get_visible_categories(include_author=include_author)
+    if len(categories) == 1:
+        return render_faq_category_rich_html(
+            categories[0],
+            all_categories=categories,
+            webapp_url=webapp_url,
+            include_studio_btn=include_studio_btn,
+        )
+
+    parts = [
+        "<h1>FAQ по Articler</h1>",
+        "<p>Выберите раздел кнопкой ниже — ответы откроются прямо здесь в раскрывающихся спойлерах. Для поиска напишите <code>/faq слово</code>.</p>",
+        "<hr/>",
+    ]
+    cat_buttons = [_rich_cb_button(cat.short_title, f"fq:cat:{cat.id}") for cat in categories]
+    parts.extend(_chunk_buttons(cat_buttons))
+    parts.append("<hr/>")
+    parts.append(_rich_button_row([_rich_cb_button("Вся справка одной статьёй", "fq:all")]))
+    if include_studio_btn:
+        parts.append(_rich_button_row([_rich_webapp_button("Открыть редактор", webapp_url)]))
+    parts.append("<footer>Эта справка оформлена как нативная статья Articler (Rich Messages).</footer>")
+    return "\n".join(parts)
+
+
+def render_faq_category_rich_html(
+    category: FaqCategory,
+    *,
+    all_categories: list[FaqCategory],
+    webapp_url: str,
+    include_studio_btn: bool,
+) -> str:
+    """Раздел FAQ как нативная статья со всеми вопросами в спойлерах <details>."""
+    parts = [
+        f"<h1>{html.escape(category.title, quote=False)}</h1>",
+    ]
+    if category.description:
+        parts.append(f"<p>{html.escape(category.description, quote=False)}</p>")
+    parts.append("<hr/>")
+    for item in category.items:
+        parts.append(_render_details_item(item, is_open=False))
+
+    nav_buttons: list[str] = []
+    if len(all_categories) > 1:
+        nav_buttons.append(_rich_cb_button("← Все разделы", "fq:home"))
+        cur_idx = next((i for i, c in enumerate(all_categories) if c.id == category.id), -1)
+        if cur_idx >= 0:
+            nxt = all_categories[(cur_idx + 1) % len(all_categories)]
+            nav_buttons.append(_rich_cb_button(f"{nxt.short_title} →", f"fq:cat:{nxt.id}"))
+    if nav_buttons:
+        parts.append("<hr/>")
+        parts.append(_rich_button_row(nav_buttons))
+    if include_studio_btn:
+        parts.append(_rich_button_row([_rich_webapp_button("Открыть редактор", webapp_url)]))
+    return "\n".join(parts)
+
+
+def render_faq_full_rich_html(
+    *,
+    include_author: bool,
+    webapp_url: str,
+    include_studio_btn: bool,
+) -> str:
+    """Полный справочник Articler одним нативным лонгридом с оглавлением на якорях и спойлерами."""
+    categories = get_visible_categories(include_author=include_author)
+    toc_items = [
+        f'<li><a href="#faq-{_escape_attr(cat.id)}">{html.escape(cat.title, quote=False)}</a></li>'
+        for cat in categories
+    ]
+    parts = [
+        "<h1>Полный FAQ по Articler</h1>",
+        "<p>Нажимайте на разделы в содержании для быстрого перехода и раскрывайте нужные вопросы.</p>",
+        "<h2>Содержание</h2>",
+        f"<ul>{''.join(toc_items)}</ul>",
+    ]
+    for cat in categories:
+        parts.append("<hr/>")
+        parts.append(f'<a name="faq-{_escape_attr(cat.id)}"></a>')
+        parts.append(f"<h2>{html.escape(cat.title, quote=False)}</h2>")
+        if cat.description:
+            parts.append(f"<p>{html.escape(cat.description, quote=False)}</p>")
+        for item in cat.items:
+            parts.append(_render_details_item(item, is_open=False))
+
+    parts.append("<hr/>")
+    parts.append(_rich_button_row([_rich_cb_button("← По разделам", "fq:home")]))
+    if include_studio_btn:
+        parts.append(_rich_button_row([_rich_webapp_button("Открыть редактор", webapp_url)]))
+    parts.append("<footer>Подсказка: быстрый поиск работает командой /faq слово.</footer>")
+
+    compiled = "\n".join(parts)
+    if len(compiled) > RICH_MESSAGE_MAX_CHARS:
+        return render_faq_home_rich_html(
+            include_author=include_author,
+            webapp_url=webapp_url,
+            include_studio_btn=include_studio_btn,
+        )
+    return compiled
+
+
+def render_faq_answer_rich_html(
+    category: FaqCategory,
+    item: FaqItem,
+    *,
+    webapp_url: str,
+    include_studio_btn: bool,
+) -> str:
+    """Отдельный ответ в формате нативной карточки-статьи."""
+    parts = [
+        f"<h1>{html.escape(item.q, quote=False)}</h1>",
+        f"<p><i>{html.escape(category.title, quote=False)}</i></p>",
+        "<hr/>",
+        f"<p>{_format_rich_body_html(item.a)}</p>",
+        "<hr/>",
+        _rich_button_row([
+            _rich_cb_button("← К разделу", f"fq:cat:{category.id}"),
+            _rich_cb_button("Все разделы", "fq:home"),
+        ]),
+    ]
+    if include_studio_btn:
+        parts.append(_rich_button_row([_rich_webapp_button("Открыть редактор", webapp_url)]))
+    return "\n".join(parts)
+
+
+def render_faq_search_rich_html(
+    query: str,
+    matches: list[tuple[FaqCategory, FaqItem]],
+    *,
+    webapp_url: str,
+    include_studio_btn: bool,
+) -> str:
+    """Результаты поиска /faq слово в виде нативной статьи с раскрытыми спойлерами."""
+    safe_q = html.escape(query.strip()[:80], quote=False)
+    parts = [f"<h1>Поиск: {safe_q}</h1>"]
+    if not matches:
+        parts.append("<p>По этому запросу ничего не найдено. Попробуйте другое слово или откройте разделы ниже.</p>")
+    else:
+        parts.append(f"<p>Найдено ответов: <b>{len(matches)}</b>.</p>")
+        parts.append("<hr/>")
+        open_all = len(matches) <= 3
+        for cat, item in matches:
+            parts.append(_render_details_item(item, is_open=open_all))
+
+    parts.append("<hr/>")
+    parts.append(_rich_button_row([
+        _rich_cb_button("← Все разделы", "fq:home"),
+        _rich_cb_button("Весь FAQ", "fq:all"),
+    ]))
+    if include_studio_btn:
+        parts.append(_rich_button_row([_rich_webapp_button("Открыть редактор", webapp_url)]))
+    return "\n".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Классический HTML + InlineKeyboardMarkup (fallback)
+# ---------------------------------------------------------------------------
 
 
 def render_faq_home_text(*, include_author: bool) -> str:

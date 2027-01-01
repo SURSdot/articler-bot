@@ -1,4 +1,4 @@
-"""Обработчики команд бота, модульного FAQ, инвайтов в команду, ревью, виджетов, закладок и чат-импорта."""
+"""Обработчики команд бота, нативного Rich-FAQ, инвайтов в команду, ревью, виджетов и чат-импорта."""
 
 import html
 import io
@@ -11,7 +11,14 @@ from urllib.parse import urlparse
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InputRichMessage,
+    Message,
+    WebAppInfo,
+)
 
 from chat_ingest import (
     decode_uploaded_text,
@@ -39,9 +46,14 @@ from faq_service import (
     get_category,
     get_question,
     get_visible_categories,
+    render_faq_answer_rich_html,
     render_faq_answer_text,
+    render_faq_category_rich_html,
     render_faq_category_text,
+    render_faq_full_rich_html,
+    render_faq_home_rich_html,
     render_faq_home_text,
+    render_faq_search_rich_html,
     render_faq_search_text,
     search_faq,
 )
@@ -72,7 +84,7 @@ def _open_studio_keyboard(
         [InlineKeyboardButton(text=label, web_app=WebAppInfo(url=target_url))]
     ]
     if include_faq_btn:
-        rows.append([InlineKeyboardButton(text="Частые вопросы (FAQ)", callback_data="fq:home")])
+        rows.append([InlineKeyboardButton(text="Частые вопросы (FAQ)", callback_data="fq:open")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -148,6 +160,48 @@ async def _reply_or_edit(
     await target_msg.answer(text, reply_markup=reply_markup)
 
 
+async def _send_or_edit_rich_faq(
+    bot: Bot,
+    *,
+    chat_id: int,
+    rich_html: str,
+    fallback_text: str,
+    fallback_kb: InlineKeyboardMarkup,
+    edit_message_id: int | None = None,
+) -> None:
+    """Отправляет или редактирует FAQ как нативную статью sendRichMessage с откатом на обычный HTML."""
+    rich_msg = InputRichMessage(html=rich_html)
+    if edit_message_id is not None:
+        try:
+            await bot.edit_message_text(chat_id=chat_id, message_id=edit_message_id, rich_message=rich_msg)
+            return
+        except TelegramBadRequest as exc:
+            if "message is not modified" in exc.message.lower():
+                return
+            logger.warning("edit_message_text(rich_message) для FAQ не сработал: %s", exc)
+        except TelegramAPIError as exc:
+            logger.warning("Ошибка редактирования Rich-FAQ: %s", exc)
+        # Если старое сообщение нельзя отредактировать как rich — пробуем отправить новое rich-сообщение
+    try:
+        await bot.send_rich_message(chat_id=chat_id, rich_message=rich_msg, disable_notification=True)
+        return
+    except TelegramAPIError as exc:
+        logger.warning("send_rich_message для FAQ не сработал, fallback на HTML: %s", exc)
+
+    if edit_message_id is not None:
+        try:
+            await bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=edit_message_id,
+                text=fallback_text,
+                reply_markup=fallback_kb,
+            )
+            return
+        except TelegramAPIError:
+            pass
+    await bot.send_message(chat_id=chat_id, text=fallback_text, reply_markup=fallback_kb)
+
+
 def _format_imported_message(article: dict[str, Any], result: ImportResult, source_label: str) -> str:
     lines = [
         f"<b>{html.escape(source_label)}</b>",
@@ -177,7 +231,7 @@ def _resolve_markup_format(filename: str, mime_type: str) -> str | None:
 def create_bot_router(
     settings: Settings, db: Database, publisher: TelegramPublisher, emoji_service: EmojiService
 ) -> Router:
-    """Создаёт и настраивает роутер бота (редактор, FAQ, команды, ревью, чат-импорт и виджеты)."""
+    """Создаёт и настраивает роутер бота (редактор, нативный FAQ, команды, ревью, чат-импорт и виджеты)."""
     router = Router(name="article_studio")
     webapp_host = (urlparse(settings.webapp_url).hostname or "").lower()
     blocked_fetch_hosts = frozenset({webapp_host}) if webapp_host else frozenset()
@@ -329,7 +383,7 @@ def create_bot_router(
                 "Сохранённые материалы: /bookmarks\n"
                 "Частые вопросы: /faq",
                 reply_markup=InlineKeyboardMarkup(
-                    inline_keyboard=[[InlineKeyboardButton(text="Частые вопросы (FAQ)", callback_data="fq:home")]]
+                    inline_keyboard=[[InlineKeyboardButton(text="Частые вопросы (FAQ)", callback_data="fq:open")]]
                 ),
             )
             return
@@ -353,59 +407,89 @@ def create_bot_router(
         if not message.from_user:
             return
         is_author = await _is_author_allowed(message.from_user.id)
+        allow_webapp = is_author and message.chat.type == "private"
         query = (command.args or "").strip()
         if query:
             matches = search_faq(query, include_author=is_author)
             if len(matches) == 1:
                 cat, item = matches[0]
-                await message.answer(
-                    render_faq_answer_text(cat, item),
-                    reply_markup=build_faq_answer_keyboard(cat, settings.webapp_url, include_studio_btn=is_author),
+                await _send_or_edit_rich_faq(
+                    message.bot,
+                    chat_id=message.chat.id,
+                    rich_html=render_faq_answer_rich_html(cat, item, webapp_url=settings.webapp_url, include_studio_btn=allow_webapp),
+                    fallback_text=render_faq_answer_text(cat, item),
+                    fallback_kb=build_faq_answer_keyboard(cat, settings.webapp_url, include_studio_btn=allow_webapp),
                 )
                 return
-            await message.answer(
-                render_faq_search_text(query, matches),
-                reply_markup=build_faq_search_keyboard(matches),
+            await _send_or_edit_rich_faq(
+                message.bot,
+                chat_id=message.chat.id,
+                rich_html=render_faq_search_rich_html(query, matches, webapp_url=settings.webapp_url, include_studio_btn=allow_webapp),
+                fallback_text=render_faq_search_text(query, matches),
+                fallback_kb=build_faq_search_keyboard(matches),
             )
             return
 
         categories = get_visible_categories(include_author=is_author)
-        await message.answer(
-            render_faq_home_text(include_author=is_author),
-            reply_markup=build_faq_home_keyboard(categories, settings.webapp_url, include_studio_btn=is_author),
+        await _send_or_edit_rich_faq(
+            message.bot,
+            chat_id=message.chat.id,
+            rich_html=render_faq_home_rich_html(include_author=is_author, webapp_url=settings.webapp_url, include_studio_btn=allow_webapp),
+            fallback_text=render_faq_home_text(include_author=is_author),
+            fallback_kb=build_faq_home_keyboard(categories, settings.webapp_url, include_studio_btn=allow_webapp),
         )
 
     @router.callback_query(F.data.startswith("fq:"))
     async def cb_faq_navigation(callback: CallbackQuery) -> None:
+        if not callback.message:
+            await callback.answer()
+            return
         parts = (callback.data or "").split(":")
         is_author = await _is_author_allowed(callback.from_user.id)
+        allow_webapp = is_author and callback.message.chat.type == "private"
+        categories = get_visible_categories(include_author=is_author)
         target = parts[1] if len(parts) >= 2 else "home"
 
-        if target == "home":
-            categories = get_visible_categories(include_author=is_author)
-            text = render_faq_home_text(include_author=is_author)
-            kb = build_faq_home_keyboard(categories, settings.webapp_url, include_studio_btn=is_author)
+        # fq:open вызывается с обычных сообщений (/start, /help) — всегда отправляем свежую нативную статью
+        edit_id: int | None = None if target == "open" else callback.message.message_id
+
+        if target in {"home", "open"}:
+            rich_html = render_faq_home_rich_html(include_author=is_author, webapp_url=settings.webapp_url, include_studio_btn=allow_webapp)
+            fb_text = render_faq_home_text(include_author=is_author)
+            fb_kb = build_faq_home_keyboard(categories, settings.webapp_url, include_studio_btn=allow_webapp)
+        elif target == "all":
+            rich_html = render_faq_full_rich_html(include_author=is_author, webapp_url=settings.webapp_url, include_studio_btn=allow_webapp)
+            fb_text = render_faq_home_text(include_author=is_author)
+            fb_kb = build_faq_home_keyboard(categories, settings.webapp_url, include_studio_btn=allow_webapp)
         elif target == "cat" and len(parts) == 3:
             category = get_category(parts[2], include_author=is_author)
             if category is None:
                 await callback.answer("Раздел не найден", show_alert=True)
                 return
-            text = render_faq_category_text(category)
-            kb = build_faq_category_keyboard(category)
+            rich_html = render_faq_category_rich_html(category, all_categories=categories, webapp_url=settings.webapp_url, include_studio_btn=allow_webapp)
+            fb_text = render_faq_category_text(category)
+            fb_kb = build_faq_category_keyboard(category)
         elif target == "q" and len(parts) == 4:
             found = get_question(parts[2], parts[3], include_author=is_author)
             if found is None:
                 await callback.answer("Ответ не найден", show_alert=True)
                 return
             category, item = found
-            text = render_faq_answer_text(category, item)
-            kb = build_faq_answer_keyboard(category, settings.webapp_url, include_studio_btn=is_author)
+            rich_html = render_faq_answer_rich_html(category, item, webapp_url=settings.webapp_url, include_studio_btn=allow_webapp)
+            fb_text = render_faq_answer_text(category, item)
+            fb_kb = build_faq_answer_keyboard(category, settings.webapp_url, include_studio_btn=allow_webapp)
         else:
             await callback.answer("Некорректный раздел")
             return
 
-        if callback.message:
-            await _reply_or_edit(callback.message, text, reply_markup=kb, edit=True)
+        await _send_or_edit_rich_faq(
+            callback.bot,
+            chat_id=callback.message.chat.id,
+            rich_html=rich_html,
+            fallback_text=fb_text,
+            fallback_kb=fb_kb,
+            edit_message_id=edit_id,
+        )
         await callback.answer()
 
     @router.message(Command("bookmarks"))
@@ -684,7 +768,7 @@ def create_bot_router(
                 "/bookmarks — ваши сохранённые статьи\n"
                 "/faq — частые вопросы",
                 reply_markup=InlineKeyboardMarkup(
-                    inline_keyboard=[[InlineKeyboardButton(text="Открыть FAQ", callback_data="fq:home")]]
+                    inline_keyboard=[[InlineKeyboardButton(text="Открыть FAQ", callback_data="fq:open")]]
                 ),
             )
             return
@@ -698,7 +782,7 @@ def create_bot_router(
             "/addemoji ссылка — добавить пак кастомных эмодзи\n"
             "/emojis — список паков эмодзи\n"
             "/delemoji имя — удалить пак эмодзи\n"
-            "/faq — подробные ответы (можно с поиском: <code>/faq квиз</code>)\n\n"
+            "/faq — нативная справка со спойлерами и кнопками (поиск: <code>/faq квиз</code>)\n\n"
             "<b>Импорт прямо в чат:</b>\n"
             "• Отправьте файл <code>.md</code>, <code>.html</code> или <code>.txt</code> — создастся черновик "
             "(подпись <code>/file</code> сохранит файл в медиатеку).\n"
@@ -706,7 +790,7 @@ def create_bot_router(
             "• Отправьте голосовое сообщение (или аудио с подписью <code>/transcribe</code>) — бот расшифрует его в блоки.\n"
             "• Фото, видео, GIF, аудио и прочие документы сохраняются в медиатеку.",
             reply_markup=InlineKeyboardMarkup(
-                inline_keyboard=[[InlineKeyboardButton(text="Открыть FAQ", callback_data="fq:home")]]
+                inline_keyboard=[[InlineKeyboardButton(text="Открыть FAQ", callback_data="fq:open")]]
             ),
         )
 
