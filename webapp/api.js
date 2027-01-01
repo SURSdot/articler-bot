@@ -1,4 +1,4 @@
-/** Обёртка над fetch для общения с API (команды, ревью, комментарии, share-ссылки, статьи, медиа). */
+/** Обёртка над fetch для общения с API (команды, ревью, комментарии, share-ссылки, FAQ, статьи, медиа). */
 
 const tg = window.Telegram?.WebApp;
 
@@ -32,6 +32,7 @@ async function request(path, options = {}) {
 
 export const api = {
   getMe: () => request("/api/me"),
+  getFaq: () => request("/api/faq"),
   getSettings: () => request("/api/settings"),
   updateSettings: (data) => request("/api/settings", { method: "PUT", body: JSON.stringify(data) }),
   getCalendar: (startIso, endIso) => {

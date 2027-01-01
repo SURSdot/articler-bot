@@ -1,4 +1,4 @@
-"""FastAPI REST API (команды, ревью, комментарии к блокам, внешнее согласование, аналитика, медиа)."""
+"""FastAPI REST API (команды, ревью, комментарии, share-превью, FAQ, аналитика, медиа)."""
 
 import asyncio
 import hmac
@@ -44,6 +44,7 @@ from config import (
 from database import MAX_SHARE_CLIENT_COMMENTS, Database
 from emoji_service import EmojiService
 from exceptions import AppError, AuthenticationError, ForbiddenError, NotFoundError, ValidationError
+from faq_service import serialize_faq_payload
 from importer import parse_markup_to_blocks
 from security import TelegramUser, create_media_access_token, validate_init_data, verify_media_access_token
 from share_view import SHARE_CSP_HEADER, render_share_preview_page
@@ -235,7 +236,7 @@ def create_api_app(
     emoji_service: EmojiService,
     lifespan: Any = None,
 ) -> FastAPI:
-    app = FastAPI(title="Articler API", version="3.1.0", lifespan=lifespan)
+    app = FastAPI(title="Articler API", version="3.2.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def proxy_auth_middleware(request: Request, call_next: Any) -> Any:
@@ -324,6 +325,10 @@ def create_api_app(
     @app.get(PUBLIC_HEALTH_PATH)
     async def health() -> dict[str, Any]:
         return {"ok": True, "status": "healthy"}
+
+    @app.get("/api/faq")
+    async def get_faq(_: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        return {"ok": True, "categories": serialize_faq_payload(include_author=True)}
 
     @app.get("/api/me")
     async def get_me(user: TelegramUser = Depends(current_user)) -> dict[str, Any]:

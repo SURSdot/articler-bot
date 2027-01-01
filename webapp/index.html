@@ -23,7 +23,7 @@
     <link rel="preconnect" href="https://fonts.cdnfonts.com" crossorigin />
     <link href="https://fonts.cdnfonts.com/css/akrobat" rel="stylesheet" />
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="styles.css?v=20" />
+    <link rel="stylesheet" href="styles.css?v=21" />
   </head>
   <body>
     <div id="app" class="studio">
@@ -45,6 +45,7 @@
             <button id="btn-open-revisions" class="btn btn--ghost btn--sm hidden" type="button">Версии</button>
             <button id="btn-header-update-post" class="btn btn--secondary btn--sm hidden" type="button">Обновить пост</button>
             <button id="btn-save-now" class="btn btn--primary btn--sm hidden" type="button">Сохранить</button>
+            <button id="btn-open-faq" class="btn btn--ghost btn--sm" type="button" aria-label="Открыть частые вопросы">FAQ</button>
             <button id="theme-toggle" class="btn btn--ghost btn--sm" type="button" aria-label="Переключить тему оформления" aria-pressed="false">Тема</button>
           </div>
         </div>
@@ -254,6 +255,23 @@
       <!-- Нижняя закреплённая кнопка добавления блока -->
       <div id="mobile-add-block-bar" class="mobile-add-bar hidden">
         <button id="btn-open-add-block" class="btn btn--primary mobile-add-bar__btn" type="button">+ Добавить блок</button>
+      </div>
+
+      <!-- FAQ и инструкции -->
+      <div id="faq-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="faq-modal-title">
+        <div class="modal__backdrop" data-close-modal="faq"></div>
+        <div class="modal__panel modal__panel--wide">
+          <div class="modal__head">
+            <div>
+              <h2 id="faq-modal-title" class="modal__title">FAQ и инструкции</h2>
+              <p class="modal__subtitle">Те же ответы доступны в чате с ботом командой <code>/faq</code> или <code>/faq слово</code>.</p>
+            </div>
+            <button id="btn-close-faq" class="icon-btn" type="button" aria-label="Закрыть FAQ">✕</button>
+          </div>
+          <input id="faq-search-input" class="input" type="search" placeholder="Поиск по вопросам и ответам…" aria-label="Поиск по FAQ" />
+          <div id="faq-category-tabs" class="faq-tabs" role="tablist" aria-label="Разделы FAQ"></div>
+          <div id="faq-content" class="faq-groups"></div>
+        </div>
       </div>
 
       <!-- Шторка выбора нового блока -->
@@ -593,6 +611,6 @@
       <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
     </div>
 
-    <script type="module" src="app.js?v=20"></script>
+    <script type="module" src="app.js?v=21"></script>
   </body>
 </html>

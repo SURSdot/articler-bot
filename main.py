@@ -85,7 +85,7 @@ def _create_bot_session(settings: Settings) -> AiohttpSession | None:
 
 
 async def _configure_bot_ui(bot: Bot, webapp_url: str) -> None:
-    """Регистрирует команды и кнопку Menu Button для запуска Mini App."""
+    """Регистрирует все команды бота (включая /faq и /bookmarks) и кнопку запуска Mini App."""
     await bot.set_my_commands(
         [
             BotCommand(command="start", description="Открыть редактор статей"),
@@ -96,7 +96,8 @@ async def _configure_bot_ui(bot: Bot, webapp_url: str) -> None:
             BotCommand(command="addemoji", description="Добавить пак кастомных эмодзи"),
             BotCommand(command="emojis", description="Мои паки эмодзи"),
             BotCommand(command="delemoji", description="Удалить пак эмодзи"),
-            BotCommand(command="help", description="Справка"),
+            BotCommand(command="faq", description="Частые вопросы и инструкции"),
+            BotCommand(command="help", description="Краткая справка"),
         ]
     )
     await bot.set_chat_menu_button(

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Articler — Monochrome Swiss Minimalism (v20: Calendar hover contrast fix)
+   Articler — Monochrome Swiss Minimalism (v21: Modular FAQ + Calendar fix)
    UI: Articulat CF (.otf) | Logo (.brand-name): Akrobat 800
    ========================================================================== */
 
@@ -133,6 +133,24 @@ body.modal-open { overflow: hidden; }
 .review-badge--changes_requested { border-color: var(--ink); background: var(--surface-subtle); color: var(--ink); }
 .review-badge--approved { border-color: var(--ink); background: var(--ink); color: var(--accent-ink); }
 .block-comment-badge { font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* FAQ Accordion & Tabs */
+.faq-tabs { display: flex; overflow-x: auto; scrollbar-width: none; gap: var(--space-2); padding-bottom: 4px; }
+.faq-tabs::-webkit-scrollbar { display: none; }
+.faq-tab { appearance: none; flex-shrink: 0; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--surface); color: var(--ink-muted); padding: 6px 12px; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.faq-tab:hover { color: var(--ink); border-color: var(--ink); }
+.faq-tab.active { background: var(--ink); color: var(--accent-ink); border-color: var(--ink); font-weight: 600; }
+.faq-groups { display: flex; flex-direction: column; gap: var(--space-4); }
+.faq-group { border-top: 2px solid var(--rule-strong); padding-top: var(--space-3); }
+.faq-group__head { margin-bottom: var(--space-2); }
+.faq-group__title { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+.faq-group__desc { margin: 2px 0 0; font-size: 13px; color: var(--ink-muted); }
+.faq-item { border-top: 1px solid var(--rule); padding: 10px 0; }
+.faq-item:last-child { border-bottom: 1px solid var(--rule); }
+.faq-item__q { font-size: 14px; font-weight: 600; cursor: pointer; list-style-position: inside; }
+.faq-item__q:hover { text-decoration: underline; text-underline-offset: 3px; }
+.faq-item__a { margin-top: 8px; padding-left: 2px; font-size: 14px; line-height: 1.55; color: var(--ink); }
+.faq-item__a code { padding: 1px 4px; background: var(--surface-subtle); border: 1px solid var(--rule); font-size: 0.9em; }
 
 /* Teams, Comments & Share Modals */
 .team-layout { display: grid; grid-template-columns: 1fr; gap: var(--space-4); }

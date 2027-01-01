@@ -1,4 +1,4 @@
-/** Главный контроллер Articler (v20: команды, ревью, комментарии по блокам, share-согласование, deep-link ?open=). */
+/** Главный контроллер Articler (v21: модульный FAQ, команды, ревью, комментарии, share-согласование, deep-link ?open=). */
 
 import { api } from "./api.js?v=13";
 import {
@@ -12,6 +12,7 @@ import {
 import {
   closeEmojiPicker, getEmojiPreview, initEmojiPicker, isEmojiPickerOpen, setEmojiPacks, toggleEmojiPicker,
 } from "./emoji_picker.js?v=13";
+import { closeFaqModal, initFaqModal, isFaqModalOpen, openFaqModal } from "./faq.js?v=1";
 import { optimizeImageForUpload } from "./media_utils.js?v=14";
 import { initSelectionMenu, insertCustomEmojiAtCaret, makeRichEditor } from "./rich_editor.js?v=13";
 import { BUILTIN_TEMPLATES } from "./templates_catalog.js?v=15";
@@ -61,6 +62,7 @@ const els = {
   btnOpenComments: $("btn-open-comments"), btnOpenShare: $("btn-open-share"),
   btnOpenAnalytics: $("btn-open-analytics"), btnOpenRevisions: $("btn-open-revisions"),
   btnHeaderUpdatePost: $("btn-header-update-post"), btnSaveNow: $("btn-save-now"),
+  btnOpenFaq: $("btn-open-faq"),
   usagePill: $("usage-pill"), usageRail: $("usage-rail"), usageBarFill: $("usage-bar-fill"),
   themeToggle: $("theme-toggle"), tabs: $("tabs"),
   views: { articles: $("view-articles"), editor: $("view-editor"), preview: $("view-preview"), publish: $("view-publish"), media: $("view-media") },
@@ -226,7 +228,7 @@ function showToast(message, isError = false) {
 }
 
 function syncBodyModalState() {
-  const anyOpen = [
+  const anyOpen = isFaqModalOpen() || [
     els.teamsModal, els.commentsModal, els.shareModal,
     els.analyticsModal, els.addBlockModal, els.calendarModal,
     els.settingsModal, els.importModal, els.revisionsModal,
@@ -300,7 +302,7 @@ function syncHeaderControls() {
   els.btnHeaderUpdatePost.textContent = pubs.length > 1 ? "Обновить посты" : "Обновить пост";
 }
 
-function syncBackButton() { if (tg?.BackButton) { if (state.activeArticle) tg.BackButton.show(); else tg.BackButton.hide(); } }
+function syncBackButton() { if (tg?.BackButton) { if (state.activeArticle || isFaqModalOpen()) tg.BackButton.show(); else tg.BackButton.hide(); } }
 
 function switchView(viewName) {
   state.activeTab = viewName;
@@ -1462,6 +1464,7 @@ function bindEvents() {
   window.addEventListener("online", flushDirtyOnReconnect);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") flushDirtyOnReconnect(); });
 
+  els.btnOpenFaq?.addEventListener("click", () => { closeEmojiPicker(); openFaqModal(); });
   els.btnCreateArticle.addEventListener("click", createNewArticle);
   els.btnOpenTeams.addEventListener("click", openTeamsModal);
   els.btnCloseTeams.addEventListener("click", closeTeamsModal);
@@ -1664,7 +1667,8 @@ function bindEvents() {
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      if (isModalOpen(els.snippetEditModal)) closeSnippetEditModal();
+      if (isFaqModalOpen()) closeFaqModal();
+      else if (isModalOpen(els.snippetEditModal)) closeSnippetEditModal();
       else if (isModalOpen(els.templatesModal)) closeTemplatesModal();
       else if (isModalOpen(els.coverModal)) closeCoverModal();
       else if (isModalOpen(els.shareModal)) closeShareModal();
@@ -1727,6 +1731,7 @@ function bindEvents() {
 
   if (tg?.BackButton) {
     tg.BackButton.onClick(async () => {
+      if (isFaqModalOpen()) { closeFaqModal(); return; }
       if (isModalOpen(els.snippetEditModal)) { closeSnippetEditModal(); return; }
       if (isModalOpen(els.templatesModal)) { closeTemplatesModal(); return; }
       if (isModalOpen(els.coverModal)) { closeCoverModal(); return; }
@@ -1747,6 +1752,7 @@ function bindEvents() {
 
 async function bootstrap() {
   initTheme(); initCoverSelects();
+  initFaqModal({ onStateChange: () => { syncBodyModalState(); syncBackButton(); } });
   initSelectionMenu({ onOpenEmojiPicker: toggleEmojiPicker });
   initEmojiPicker({
     onSelect: (item) => { if (!insertCustomEmojiAtCaret(item)) showToast("Поставьте курсор в текстовый блок", true); else haptic("light"); },

@@ -1,4 +1,4 @@
-"""Обработчики команд бота, инвайтов в команду, ревью, виджетов, закладок и чат-импорта."""
+"""Обработчики команд бота, модульного FAQ, инвайтов в команду, ревью, виджетов, закладок и чат-импорта."""
 
 import html
 import io
@@ -31,6 +31,20 @@ from config import (
 from database import Database
 from emoji_service import EmojiService
 from exceptions import AppError, ValidationError
+from faq_service import (
+    build_faq_answer_keyboard,
+    build_faq_category_keyboard,
+    build_faq_home_keyboard,
+    build_faq_search_keyboard,
+    get_category,
+    get_question,
+    get_visible_categories,
+    render_faq_answer_text,
+    render_faq_category_text,
+    render_faq_home_text,
+    render_faq_search_text,
+    search_faq,
+)
 from importer import ImportResult, parse_markup_to_blocks
 from telegram_publisher import TelegramPublisher
 
@@ -51,9 +65,15 @@ def _open_studio_keyboard(
     label: str = "Открыть редактор статей",
     *,
     article_id: str | None = None,
+    include_faq_btn: bool = False,
 ) -> InlineKeyboardMarkup:
     target_url = f"{webapp_url}/?open={article_id}" if article_id else webapp_url
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label, web_app=WebAppInfo(url=target_url))]])
+    rows: list[list[InlineKeyboardButton]] = [
+        [InlineKeyboardButton(text=label, web_app=WebAppInfo(url=target_url))]
+    ]
+    if include_faq_btn:
+        rows.append([InlineKeyboardButton(text="Частые вопросы (FAQ)", callback_data="fq:home")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _find_widget_block(article: dict[str, Any], widget_id: str) -> dict[str, Any] | None:
@@ -120,6 +140,9 @@ async def _reply_or_edit(
         try:
             await target_msg.edit_text(text, reply_markup=reply_markup)
             return
+        except TelegramBadRequest as exc:
+            if "message is not modified" in exc.message.lower():
+                return
         except TelegramAPIError:
             pass
     await target_msg.answer(text, reply_markup=reply_markup)
@@ -154,7 +177,7 @@ def _resolve_markup_format(filename: str, mime_type: str) -> str | None:
 def create_bot_router(
     settings: Settings, db: Database, publisher: TelegramPublisher, emoji_service: EmojiService
 ) -> Router:
-    """Создаёт и настраивает роутер бота (редактор, команды, ревью, чат-импорт и виджеты)."""
+    """Создаёт и настраивает роутер бота (редактор, FAQ, команды, ревью, чат-импорт и виджеты)."""
     router = Router(name="article_studio")
     webapp_host = (urlparse(settings.webapp_url).hostname or "").lower()
     blocked_fetch_hosts = frozenset({webapp_host}) if webapp_host else frozenset()
@@ -193,7 +216,7 @@ def create_bot_router(
             await message.answer(
                 f"{prefix} <b>{html.escape(joined['team_title'])}</b>.\n"
                 f"Ваша роль: <b>{html.escape(role_label)}</b>.",
-                reply_markup=_open_studio_keyboard(settings.webapp_url, "Открыть Articler"),
+                reply_markup=_open_studio_keyboard(settings.webapp_url, "Открыть Articler", include_faq_btn=True),
             )
             return True
 
@@ -284,7 +307,7 @@ def create_bot_router(
         if await _is_author_allowed(message.from_user.id):
             await message.answer(
                 "Доступ на сообщения открыт! Вы можете открывать редактор и получать уведомления по статьям.",
-                reply_markup=_open_studio_keyboard(settings.webapp_url),
+                reply_markup=_open_studio_keyboard(settings.webapp_url, include_faq_btn=True),
             )
         else:
             await message.answer(
@@ -303,7 +326,11 @@ def create_bot_router(
         if not await _is_author_allowed(message.from_user.id):
             await message.answer(
                 "Этот бот сохраняет статьи из каналов и отвечает на интерактивные кнопки в постах.\n"
-                "Посмотреть сохранённые материалы: /bookmarks"
+                "Сохранённые материалы: /bookmarks\n"
+                "Частые вопросы: /faq",
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[[InlineKeyboardButton(text="Частые вопросы (FAQ)", callback_data="fq:home")]]
+                ),
             )
             return
 
@@ -318,8 +345,68 @@ def create_bot_router(
             "или голосовое сообщение — бот соберёт черновик.\n\n"
             "03 — Медиатека\n"
             "Скиньте фото, видео, GIF, аудио или бинарный документ — файлы появятся в редакторе.",
-            reply_markup=_open_studio_keyboard(settings.webapp_url),
+            reply_markup=_open_studio_keyboard(settings.webapp_url, include_faq_btn=True),
         )
+
+    @router.message(Command("faq"))
+    async def cmd_faq(message: Message, command: CommandObject) -> None:
+        if not message.from_user:
+            return
+        is_author = await _is_author_allowed(message.from_user.id)
+        query = (command.args or "").strip()
+        if query:
+            matches = search_faq(query, include_author=is_author)
+            if len(matches) == 1:
+                cat, item = matches[0]
+                await message.answer(
+                    render_faq_answer_text(cat, item),
+                    reply_markup=build_faq_answer_keyboard(cat, settings.webapp_url, include_studio_btn=is_author),
+                )
+                return
+            await message.answer(
+                render_faq_search_text(query, matches),
+                reply_markup=build_faq_search_keyboard(matches),
+            )
+            return
+
+        categories = get_visible_categories(include_author=is_author)
+        await message.answer(
+            render_faq_home_text(include_author=is_author),
+            reply_markup=build_faq_home_keyboard(categories, settings.webapp_url, include_studio_btn=is_author),
+        )
+
+    @router.callback_query(F.data.startswith("fq:"))
+    async def cb_faq_navigation(callback: CallbackQuery) -> None:
+        parts = (callback.data or "").split(":")
+        is_author = await _is_author_allowed(callback.from_user.id)
+        target = parts[1] if len(parts) >= 2 else "home"
+
+        if target == "home":
+            categories = get_visible_categories(include_author=is_author)
+            text = render_faq_home_text(include_author=is_author)
+            kb = build_faq_home_keyboard(categories, settings.webapp_url, include_studio_btn=is_author)
+        elif target == "cat" and len(parts) == 3:
+            category = get_category(parts[2], include_author=is_author)
+            if category is None:
+                await callback.answer("Раздел не найден", show_alert=True)
+                return
+            text = render_faq_category_text(category)
+            kb = build_faq_category_keyboard(category)
+        elif target == "q" and len(parts) == 4:
+            found = get_question(parts[2], parts[3], include_author=is_author)
+            if found is None:
+                await callback.answer("Ответ не найден", show_alert=True)
+                return
+            category, item = found
+            text = render_faq_answer_text(category, item)
+            kb = build_faq_answer_keyboard(category, settings.webapp_url, include_studio_btn=is_author)
+        else:
+            await callback.answer("Некорректный раздел")
+            return
+
+        if callback.message:
+            await _reply_or_edit(callback.message, text, reply_markup=kb, edit=True)
+        await callback.answer()
 
     @router.message(Command("bookmarks"))
     async def cmd_bookmarks(message: Message) -> None:
@@ -378,13 +465,12 @@ def create_bot_router(
                 reply_markup=_open_studio_keyboard(settings.webapp_url, "Открыть в Articler", article_id=article_id),
             )
         if callback.message:
-            try:
-                await callback.message.edit_text(
-                    f"<b>{html.escape(article['title'])}</b>\n{status_text}",
-                    reply_markup=_open_studio_keyboard(settings.webapp_url, "Открыть в Articler", article_id=article_id),
-                )
-            except TelegramAPIError:
-                pass
+            await _reply_or_edit(
+                callback.message,
+                f"<b>{html.escape(article['title'])}</b>\n{status_text}",
+                reply_markup=_open_studio_keyboard(settings.webapp_url, "Открыть в Articler", article_id=article_id),
+                edit=True,
+            )
         await callback.answer(status_text)
 
     @router.callback_query(F.data.startswith("bm_open:"))
@@ -593,7 +679,14 @@ def create_bot_router(
         if not message.from_user:
             return
         if not await _is_author_allowed(message.from_user.id):
-            await message.answer("Команды читателя:\n/bookmarks — ваши сохранённые статьи")
+            await message.answer(
+                "Команды читателя:\n"
+                "/bookmarks — ваши сохранённые статьи\n"
+                "/faq — частые вопросы",
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[[InlineKeyboardButton(text="Открыть FAQ", callback_data="fq:home")]]
+                ),
+            )
             return
         await message.answer(
             "<b>Команды:</b>\n"
@@ -604,13 +697,17 @@ def create_bot_router(
             "/connect @channel — подключить канал\n"
             "/addemoji ссылка — добавить пак кастомных эмодзи\n"
             "/emojis — список паков эмодзи\n"
-            "/delemoji имя — удалить пак эмодзи\n\n"
+            "/delemoji имя — удалить пак эмодзи\n"
+            "/faq — подробные ответы (можно с поиском: <code>/faq квиз</code>)\n\n"
             "<b>Импорт прямо в чат:</b>\n"
             "• Отправьте файл <code>.md</code>, <code>.html</code> или <code>.txt</code> — создастся черновик "
             "(подпись <code>/file</code> сохранит файл в медиатеку).\n"
             "• Пришлите ссылку на статью (Telegraph, Habr, блоги) — бот извлечёт текст и структуру.\n"
             "• Отправьте голосовое сообщение (или аудио с подписью <code>/transcribe</code>) — бот расшифрует его в блоки.\n"
-            "• Фото, видео, GIF, аудио и прочие документы сохраняются в медиатеку."
+            "• Фото, видео, GIF, аудио и прочие документы сохраняются в медиатеку.",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[[InlineKeyboardButton(text="Открыть FAQ", callback_data="fq:home")]]
+            ),
         )
 
     @router.message(F.text & ~F.text.startswith("/") & F.forward_origin.is_(None) & (F.chat.type == "private"))
