@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Articler — Monochrome Swiss Minimalism (v21: Modular FAQ + Calendar fix)
+   Articler — Monochrome Swiss Minimalism (v22: FAQ flex-shrink & wrap fix)
    UI: Articulat CF (.otf) | Logo (.brand-name): Akrobat 800
    ========================================================================== */
 
@@ -135,9 +135,8 @@ body.modal-open { overflow: hidden; }
 .block-comment-badge { font-size: 12px; font-variant-numeric: tabular-nums; }
 
 /* FAQ Accordion & Tabs */
-.faq-tabs { display: flex; overflow-x: auto; scrollbar-width: none; gap: var(--space-2); padding-bottom: 4px; }
-.faq-tabs::-webkit-scrollbar { display: none; }
-.faq-tab { appearance: none; flex-shrink: 0; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--surface); color: var(--ink-muted); padding: 6px 12px; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.faq-tabs { display: flex; flex-wrap: wrap; gap: var(--space-2); flex-shrink: 0; }
+.faq-tab { appearance: none; flex-shrink: 0; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--surface); color: var(--ink-muted); min-height: 32px; padding: 6px 12px; font-size: 13px; font-weight: 500; line-height: 1.2; cursor: pointer; white-space: nowrap; }
 .faq-tab:hover { color: var(--ink); border-color: var(--ink); }
 .faq-tab.active { background: var(--ink); color: var(--accent-ink); border-color: var(--ink); font-weight: 600; }
 .faq-groups { display: flex; flex-direction: column; gap: var(--space-4); }
@@ -324,6 +323,7 @@ body.modal-open { overflow: hidden; }
 .modal { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; padding: var(--space-4); }
 .modal__backdrop { position: absolute; inset: 0; background: var(--backdrop); }
 .modal__panel { position: relative; z-index: 1; width: 100%; max-width: 720px; max-height: calc(100dvh - 32px - var(--tg-content-safe-area-inset-top, 0px)); overflow-y: auto; background: var(--surface); border: 1px solid var(--rule-strong); border-radius: var(--radius); padding: var(--space-5); display: flex; flex-direction: column; gap: var(--space-4); }
+.modal__panel > * { flex-shrink: 0; }
 .modal__panel--wide { max-width: 960px; }
 .modal__head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); padding-bottom: var(--space-4); border-bottom: 1px solid var(--rule); }
 .modal__title { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
