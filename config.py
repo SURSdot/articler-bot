@@ -1,4 +1,4 @@
-"""Централизованная конфигурация Articler (Этап 3: интерактивные виджеты, callback_data и аналитика)."""
+"""Централизованная конфигурация Articler (Этап 3: chat ingest, voice-to-blocks, команды и share-ссылки)."""
 
 from functools import lru_cache
 from pathlib import Path
@@ -22,11 +22,40 @@ MAX_TABLE_ROWS: Final[int] = 50
 MAX_TABLE_COLS: Final[int] = 20
 MAX_IMPORT_RAW_CHARS: Final[int] = 200_000
 
-# Лимиты интерактивных callback-кнопок и виджетов
+# Лимиты интерактивных виджетов
 CALLBACK_DATA_MAX_BYTES: Final[int] = 64
 ANSWER_CALLBACK_MAX_CHARS: Final[int] = 200
 MAX_QUIZ_OPTIONS: Final[int] = 4
 WIDGET_KINDS: Final[frozenset[str]] = frozenset({"bookmark", "quiz", "cta"})
+
+# Импорт из чата (URL / файлы / голос)
+URL_FETCH_TIMEOUT_SECONDS: Final[int] = 15
+URL_FETCH_MAX_BYTES: Final[int] = 2 * 1024 * 1024
+URL_FETCH_MAX_REDIRECTS: Final[int] = 4
+URL_FETCH_CHUNK_BYTES: Final[int] = 32_768
+MIN_TRAFILATURA_CHARS: Final[int] = 60
+
+MARKUP_IMPORT_EXTENSIONS: Final[frozenset[str]] = frozenset(
+    {".md", ".markdown", ".txt", ".html", ".htm"}
+)
+MARKUP_IMPORT_MIME_MAP: Final[dict[str, str]] = {
+    "text/markdown": "markdown",
+    "text/x-markdown": "markdown",
+    "text/html": "html",
+}
+MARKUP_IMPORT_MAX_BYTES: Final[int] = 2 * 1024 * 1024
+VOICE_MAX_BYTES: Final[int] = 24 * 1024 * 1024
+VOICE_DEFAULT_MIME_TYPE: Final[str] = "audio/ogg"
+TRANSCRIPTION_TEMPERATURE: Final[float] = 0.2
+TRANSCRIPTION_MAX_ERROR_CHARS: Final[int] = 200
+
+# Команды, ревью, комментарии, внешнее согласование
+TEAM_ROLES: Final[frozenset[str]] = frozenset({"owner", "editor", "author"})
+REVIEW_STATUSES: Final[frozenset[str]] = frozenset({"draft", "in_review", "changes_requested", "approved"})
+TEAM_INVITE_TTL_HOURS: Final[int] = 72
+SHARE_LINK_DEFAULT_DAYS: Final[int] = 7
+MAX_COMMENT_CHARS: Final[int] = 1000
+MAX_TEAM_MEMBERS: Final[int] = 20
 
 # Эмодзи, корзина, версии, отложенный постинг, шаблоны/сниппеты
 MAX_EMOJI_PACKS_PER_USER: Final[int] = 20
@@ -63,35 +92,16 @@ ALLOWED_CODE_LANGUAGES: Final[frozenset[str]] = frozenset(
 )
 
 ALLOWED_UPLOAD_MIME_TYPES: Final[dict[str, str]] = {
-    "image/jpeg": "photo",
-    "image/png": "photo",
-    "image/webp": "photo",
-    "image/gif": "animation",
-    "video/mp4": "video",
-    "video/webm": "video",
-    "audio/mpeg": "audio",
-    "audio/ogg": "audio",
-    "audio/mp4": "audio",
-    "audio/x-wav": "audio",
-    "application/pdf": "document",
-    "application/zip": "document",
-    "text/plain": "document",
+    "image/jpeg": "photo", "image/png": "photo", "image/webp": "photo",
+    "image/gif": "animation", "video/mp4": "video", "video/webm": "video",
+    "audio/mpeg": "audio", "audio/ogg": "audio", "audio/mp4": "audio", "audio/x-wav": "audio",
+    "application/pdf": "document", "application/zip": "document", "text/plain": "document",
 }
-
 MIME_EXTENSION_MAP: Final[dict[str, str]] = {
-    "image/jpeg": ".jpg",
-    "image/png": ".png",
-    "image/webp": ".webp",
-    "image/gif": ".gif",
-    "video/mp4": ".mp4",
-    "video/webm": ".webm",
-    "audio/mpeg": ".mp3",
-    "audio/ogg": ".ogg",
-    "audio/mp4": ".m4a",
-    "audio/x-wav": ".wav",
-    "application/pdf": ".pdf",
-    "application/zip": ".zip",
-    "text/plain": ".txt",
+    "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
+    "image/gif": ".gif", "video/mp4": ".mp4", "video/webm": ".webm",
+    "audio/mpeg": ".mp3", "audio/ogg": ".ogg", "audio/mp4": ".m4a", "audio/x-wav": ".wav",
+    "application/pdf": ".pdf", "application/zip": ".zip", "text/plain": ".txt",
 }
 
 HEADER_INIT_DATA: Final[str] = "X-Telegram-Init-Data"
@@ -105,11 +115,7 @@ DEFAULT_STORAGE_USER_AGENT: Final[str] = "ArticleStudioServer/1.0"
 class Settings(BaseSettings):
     """Параметры окружения приложения."""
 
-    model_config = SettingsConfigDict(
-        env_file=BASE_DIR / ".env",
-        env_file_encoding="utf-8",
-        extra="ignore",
-    )
+    model_config = SettingsConfigDict(env_file=BASE_DIR / ".env", env_file_encoding="utf-8", extra="ignore")
 
     bot_token: str = Field(..., min_length=20)
     webapp_url: str = Field(..., min_length=8)
@@ -124,7 +130,6 @@ class Settings(BaseSettings):
     supabase_secret_key: str = Field(default="")
     supabase_storage_bucket: str = Field(default="article-media")
     require_supabase_storage: bool = Field(default=False)
-
     media_storage_dir: str = Field(default="data/media")
 
     proxy_shared_secret: str = Field(default="")
@@ -136,6 +141,12 @@ class Settings(BaseSettings):
     render_keepalive_timeout_seconds: int = Field(default=15, ge=3, le=60)
 
     scheduler_enabled: bool = Field(default=True)
+
+    # OpenAI-совместимый API для «Голос → структурированные блоки» (опционально: OpenAI / Groq)
+    transcription_api_base: str = Field(default="https://api.openai.com/v1")
+    transcription_api_key: str = Field(default="")
+    transcription_model: str = Field(default="whisper-1")
+    structure_model: str = Field(default="gpt-4o-mini")
 
     bot_mode: str = Field(default="webhook")
     webhook_secret: str = Field(default="")
@@ -181,20 +192,12 @@ class Settings(BaseSettings):
             raise ValueError("SUPABASE_DB_URL должен начинаться с postgresql:// или postgres://")
         return cleaned
 
-    @field_validator("supabase_url")
+    @field_validator("supabase_url", "transcription_api_base", "telegram_api_base")
     @classmethod
-    def normalize_supabase_url(cls, value: str) -> str:
+    def normalize_http_urls(cls, value: str) -> str:
         cleaned = value.strip().rstrip("/")
         if cleaned and not cleaned.startswith(("https://", "http://")):
-            raise ValueError("SUPABASE_URL должен начинаться с https:// или http://")
-        return cleaned
-
-    @field_validator("telegram_api_base")
-    @classmethod
-    def normalize_telegram_api_base(cls, value: str) -> str:
-        cleaned = value.strip().rstrip("/")
-        if cleaned and not cleaned.startswith(("https://", "http://")):
-            raise ValueError("TELEGRAM_API_BASE должен начинаться с https:// или http://")
+            raise ValueError("URL должен начинаться с https:// или http://")
         return cleaned
 
     @property
@@ -233,5 +236,4 @@ class Settings(BaseSettings):
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    """Возвращает синглтон настроек приложения."""
     return Settings()

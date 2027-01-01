@@ -1,6 +1,8 @@
+# Зависимости сервера Articler (добавлен trafilatura для чистого извлечения статей по URL)
 aiogram==3.34.0
 fastapi==0.115.12
 uvicorn[standard]==0.34.0
 pydantic-settings==2.8.1
 asyncpg==0.30.0
 python-multipart==0.0.20
+trafilatura==2.0.0

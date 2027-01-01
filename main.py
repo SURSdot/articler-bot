@@ -90,6 +90,7 @@ async def _configure_bot_ui(bot: Bot, webapp_url: str) -> None:
         [
             BotCommand(command="start", description="Открыть редактор статей"),
             BotCommand(command="new", description="Создать новую статью"),
+            BotCommand(command="bookmarks", description="Мои сохранённые статьи"),
             BotCommand(command="channels", description="Мои подключённые каналы"),
             BotCommand(command="connect", description="Подключить канал по @username"),
             BotCommand(command="addemoji", description="Добавить пак кастомных эмодзи"),

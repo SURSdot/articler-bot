@@ -1,17 +1,64 @@
-"""Асинхронный репозиторий Supabase PostgreSQL (Этап 3: закладки, клики, голосования + аналитика)."""
+"""Асинхронный репозиторий Supabase PostgreSQL (команды, ревью, комментарии, share-превью, аналитика)."""
 
 import json
+import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
 import asyncpg
 
-from config import MAX_REVISIONS_PER_ARTICLE, MAX_SNIPPETS_PER_USER, Settings
-from exceptions import NotFoundError, ValidationError
+from config import (
+    MAX_REVISIONS_PER_ARTICLE,
+    MAX_SNIPPETS_PER_USER,
+    MAX_TEAM_MEMBERS,
+    REVIEW_STATUSES,
+    Settings,
+)
+from exceptions import ForbiddenError, NotFoundError, ValidationError
+
+MAX_SHARE_CLIENT_COMMENTS = 30
+INVITABLE_ROLES = frozenset({"editor", "author"})
+MANAGEABLE_ROLES = frozenset({"editor", "author"})
 
 SCHEMA_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS public.teams (
+        id TEXT PRIMARY KEY,
+        owner_user_id BIGINT NOT NULL,
+        title TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_teams_owner ON public.teams (owner_user_id)",
+    """
+    CREATE TABLE IF NOT EXISTS public.team_members (
+        team_id TEXT NOT NULL REFERENCES public.teams (id) ON DELETE CASCADE,
+        user_id BIGINT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'author',
+        first_name TEXT NOT NULL DEFAULT '',
+        username TEXT NOT NULL DEFAULT '',
+        joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (team_id, user_id),
+        CONSTRAINT team_members_role_check CHECK (role IN ('owner', 'editor', 'author'))
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_team_members_user ON public.team_members (user_id)",
+    """
+    CREATE TABLE IF NOT EXISTS public.team_invites (
+        token TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL REFERENCES public.teams (id) ON DELETE CASCADE,
+        role TEXT NOT NULL DEFAULT 'author',
+        created_by BIGINT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        accepted_by BIGINT,
+        accepted_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CONSTRAINT team_invites_role_check CHECK (role IN ('editor', 'author'))
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_team_invites_team ON public.team_invites (team_id, expires_at DESC)",
     """
     CREATE TABLE IF NOT EXISTS public.articles (
         id TEXT PRIMARY KEY,
@@ -23,14 +70,49 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         published_message_id BIGINT,
         published_at TIMESTAMPTZ,
         deleted_at TIMESTAMPTZ,
+        team_id TEXT REFERENCES public.teams (id) ON DELETE SET NULL,
+        review_status TEXT NOT NULL DEFAULT 'draft',
+        assigned_editor_id BIGINT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
     """,
     "ALTER TABLE public.articles ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ",
+    "ALTER TABLE public.articles ADD COLUMN IF NOT EXISTS team_id TEXT REFERENCES public.teams (id) ON DELETE SET NULL",
+    "ALTER TABLE public.articles ADD COLUMN IF NOT EXISTS review_status TEXT NOT NULL DEFAULT 'draft'",
+    "ALTER TABLE public.articles ADD COLUMN IF NOT EXISTS assigned_editor_id BIGINT",
     "CREATE INDEX IF NOT EXISTS idx_articles_user_updated ON public.articles (user_id, updated_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_articles_user_active_updated ON public.articles (user_id, deleted_at, updated_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_articles_team_updated ON public.articles (team_id, deleted_at, updated_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_articles_blocks_gin ON public.articles USING GIN (blocks jsonb_path_ops)",
+    """
+    CREATE TABLE IF NOT EXISTS public.block_comments (
+        id TEXT PRIMARY KEY,
+        article_id TEXT NOT NULL REFERENCES public.articles (id) ON DELETE CASCADE,
+        block_index INTEGER NOT NULL DEFAULT -1,
+        author_user_id BIGINT NOT NULL,
+        author_name TEXT NOT NULL,
+        text TEXT NOT NULL,
+        is_client BOOLEAN NOT NULL DEFAULT FALSE,
+        is_resolved BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_block_comments_article ON public.block_comments (article_id, created_at ASC)",
+    """
+    CREATE TABLE IF NOT EXISTS public.article_share_tokens (
+        token TEXT PRIMARY KEY,
+        article_id TEXT NOT NULL REFERENCES public.articles (id) ON DELETE CASCADE,
+        user_id BIGINT NOT NULL,
+        allow_comments BOOLEAN NOT NULL DEFAULT TRUE,
+        allow_approval BOOLEAN NOT NULL DEFAULT TRUE,
+        approved_at TIMESTAMPTZ,
+        approved_by_name TEXT,
+        expires_at TIMESTAMPTZ NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_share_tokens_article ON public.article_share_tokens (article_id, expires_at DESC)",
     """
     CREATE TABLE IF NOT EXISTS public.user_settings (
         user_id BIGINT PRIMARY KEY,
@@ -204,6 +286,11 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     WHERE a.published_channel_id IS NOT NULL AND a.published_message_id IS NOT NULL
     ON CONFLICT (channel_id, message_id) DO NOTHING
     """,
+    "ALTER TABLE public.teams ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE public.team_members ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE public.team_invites ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE public.block_comments ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE public.article_share_tokens ENABLE ROW LEVEL SECURITY",
     "ALTER TABLE public.articles ENABLE ROW LEVEL SECURITY",
     "ALTER TABLE public.user_settings ENABLE ROW LEVEL SECURITY",
     "ALTER TABLE public.article_publications ENABLE ROW LEVEL SECURITY",
@@ -242,6 +329,14 @@ def _new_hex_id() -> str:
 
 def _new_media_id() -> str:
     return f"m_{uuid.uuid4().hex[:20]}"
+
+
+def _new_share_token() -> str:
+    return f"shared_{secrets.token_urlsafe(24)}"
+
+
+def _new_invite_token() -> str:
+    return secrets.token_urlsafe(18)
 
 
 def _replace_snippet_in_block_list(
@@ -300,13 +395,23 @@ class Database:
     def _row_to_article(row: asyncpg.Record) -> dict[str, Any]:
         keys = set(row.keys())
         return {
-            "id": row["id"], "user_id": int(row["user_id"]), "title": row["title"],
-            "blocks": _parse_jsonb(row["blocks"], []), "settings": _parse_jsonb(row["settings"], {}),
+            "id": row["id"],
+            "user_id": int(row["user_id"]),
+            "title": row["title"],
+            "blocks": _parse_jsonb(row["blocks"], []),
+            "settings": _parse_jsonb(row["settings"], {}),
             "published_channel_id": int(row["published_channel_id"]) if row["published_channel_id"] is not None else None,
             "published_message_id": int(row["published_message_id"]) if row["published_message_id"] is not None else None,
             "published_at": _to_iso(row["published_at"]),
             "deleted_at": _to_iso(row["deleted_at"]) if "deleted_at" in keys else None,
-            "created_at": _to_iso(row["created_at"]), "updated_at": _to_iso(row["updated_at"]),
+            "team_id": row["team_id"] if "team_id" in keys else None,
+            "team_title": (row["team_title"] or "") if "team_title" in keys else "",
+            "review_status": (row["review_status"] or "draft") if "review_status" in keys else "draft",
+            "assigned_editor_id": int(row["assigned_editor_id"]) if ("assigned_editor_id" in keys and row["assigned_editor_id"] is not None) else None,
+            "my_role": row["my_role"] if "my_role" in keys else "owner",
+            "comments_open_count": int(row["comments_open_count"]) if "comments_open_count" in keys else 0,
+            "created_at": _to_iso(row["created_at"]),
+            "updated_at": _to_iso(row["updated_at"]),
             "publications_count": int(row["publications_count"]) if "publications_count" in keys else 0,
             "scheduled_count": int(row["scheduled_count"]) if "scheduled_count" in keys else 0,
             "has_unpublished_changes": bool(row["has_unpublished_changes"]) if "has_unpublished_changes" in keys else False,
@@ -361,6 +466,34 @@ class Database:
         }
 
     @staticmethod
+    def _row_to_comment(row: asyncpg.Record) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "article_id": row["article_id"],
+            "block_index": int(row["block_index"]),
+            "author_user_id": int(row["author_user_id"]),
+            "author_name": row["author_name"],
+            "text": row["text"],
+            "is_client": bool(row["is_client"]),
+            "is_resolved": bool(row["is_resolved"]),
+            "created_at": _to_iso(row["created_at"]),
+        }
+
+    @staticmethod
+    def _row_to_share(row: asyncpg.Record) -> dict[str, Any]:
+        return {
+            "token": row["token"],
+            "article_id": row["article_id"],
+            "user_id": int(row["user_id"]),
+            "allow_comments": bool(row["allow_comments"]),
+            "allow_approval": bool(row["allow_approval"]),
+            "approved_at": _to_iso(row["approved_at"]),
+            "approved_by_name": row["approved_by_name"],
+            "expires_at": _to_iso(row["expires_at"]),
+            "created_at": _to_iso(row["created_at"]),
+        }
+
+    @staticmethod
     def _row_to_media(row: asyncpg.Record) -> dict[str, Any]:
         return {
             "id": row["id"], "user_id": int(row["user_id"]), "media_kind": row["media_kind"],
@@ -368,6 +501,279 @@ class Database:
             "telegram_file_id": row["telegram_file_id"], "storage_key": row["storage_key"],
             "file_size": int(row["file_size"]), "created_at": _to_iso(row["created_at"]),
         }
+
+    # --- Команды, участники и инвайты (Трек 3) ---
+
+    async def is_any_team_member(self, user_id: int) -> bool:
+        async with self.pool.acquire() as conn:
+            found = await conn.fetchval(
+                "SELECT 1 FROM public.team_members WHERE user_id = $1 LIMIT 1",
+                user_id,
+            )
+        return found is not None
+
+    async def _get_member_role(self, conn: asyncpg.Connection, team_id: str, user_id: int) -> str | None:
+        return await conn.fetchval(
+            "SELECT role FROM public.team_members WHERE team_id = $1 AND user_id = $2",
+            team_id,
+            user_id,
+        )
+
+    async def list_user_teams(self, user_id: int) -> list[dict[str, Any]]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT t.id, t.owner_user_id, t.title, t.created_at, tm.role AS my_role,
+                       (SELECT COUNT(*) FROM public.team_members m WHERE m.team_id = t.id) AS members_count
+                FROM public.teams t
+                JOIN public.team_members tm ON tm.team_id = t.id AND tm.user_id = $1
+                ORDER BY t.created_at DESC
+                """,
+                user_id,
+            )
+        return [
+            {
+                "id": r["id"],
+                "owner_user_id": int(r["owner_user_id"]),
+                "title": r["title"],
+                "my_role": r["my_role"],
+                "members_count": int(r["members_count"]),
+                "created_at": _to_iso(r["created_at"]),
+            }
+            for r in rows
+        ]
+
+    async def get_team_with_members(self, team_id: str, user_id: int) -> dict[str, Any]:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT t.id, t.owner_user_id, t.title, t.created_at, tm.role AS my_role
+                FROM public.teams t
+                JOIN public.team_members tm ON tm.team_id = t.id AND tm.user_id = $2
+                WHERE t.id = $1
+                """,
+                team_id,
+                user_id,
+            )
+            if row is None:
+                raise NotFoundError("Команда не найдена")
+            member_rows = await conn.fetch(
+                """
+                SELECT user_id, role, first_name, username, joined_at
+                FROM public.team_members
+                WHERE team_id = $1
+                ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END, joined_at ASC
+                """,
+                team_id,
+            )
+            invites: list[dict[str, Any]] = []
+            if row["my_role"] == "owner":
+                inv_rows = await conn.fetch(
+                    """
+                    SELECT token, role, expires_at, created_at
+                    FROM public.team_invites
+                    WHERE team_id = $1 AND accepted_at IS NULL AND expires_at > NOW()
+                    ORDER BY created_at DESC
+                    """,
+                    team_id,
+                )
+                invites = [
+                    {
+                        "token": ir["token"],
+                        "role": ir["role"],
+                        "expires_at": _to_iso(ir["expires_at"]),
+                        "created_at": _to_iso(ir["created_at"]),
+                    }
+                    for ir in inv_rows
+                ]
+        return {
+            "id": row["id"],
+            "owner_user_id": int(row["owner_user_id"]),
+            "title": row["title"],
+            "my_role": row["my_role"],
+            "created_at": _to_iso(row["created_at"]),
+            "members": [
+                {
+                    "user_id": int(m["user_id"]),
+                    "role": m["role"],
+                    "first_name": m["first_name"],
+                    "username": m["username"],
+                    "joined_at": _to_iso(m["joined_at"]),
+                }
+                for m in member_rows
+            ],
+            "invites": invites,
+        }
+
+    async def create_team(
+        self,
+        owner_user_id: int,
+        title: str,
+        *,
+        owner_first_name: str = "",
+        owner_username: str = "",
+    ) -> dict[str, Any]:
+        cleaned = title.strip()[:120]
+        if not cleaned:
+            raise ValidationError("Введите название команды")
+        tid, now = _new_hex_id(), _utc_now()
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    "INSERT INTO public.teams (id, owner_user_id, title, created_at) VALUES ($1,$2,$3,$4)",
+                    tid, owner_user_id, cleaned, now,
+                )
+                await conn.execute(
+                    "INSERT INTO public.team_members (team_id, user_id, role, first_name, username, joined_at) VALUES ($1,$2,'owner',$3,$4,$5)",
+                    tid, owner_user_id, owner_first_name[:80], owner_username[:64], now,
+                )
+        return await self.get_team_with_members(tid, owner_user_id)
+
+    async def delete_team(self, team_id: str, user_id: int) -> None:
+        async with self.pool.acquire() as conn:
+            role = await self._get_member_role(conn, team_id, user_id)
+            if role is None:
+                raise NotFoundError("Команда не найдена")
+            if role != "owner":
+                raise ForbiddenError("Удалить команду может только владелец")
+            await conn.execute("DELETE FROM public.teams WHERE id = $1", team_id)
+
+    async def create_team_invite(self, team_id: str, creator_user_id: int, role: str, *, ttl_hours: int) -> dict[str, Any]:
+        if role not in INVITABLE_ROLES:
+            raise ValidationError("Допустимые роли для приглашения: editor или author")
+        async with self.pool.acquire() as conn:
+            actor_role = await self._get_member_role(conn, team_id, creator_user_id)
+            if actor_role is None:
+                raise NotFoundError("Команда не найдена")
+            if actor_role != "owner":
+                raise ForbiddenError("Приглашать участников может только владелец команды")
+            members_count = int(await conn.fetchval("SELECT COUNT(*) FROM public.team_members WHERE team_id=$1", team_id) or 0)
+            if members_count >= MAX_TEAM_MEMBERS:
+                raise ValidationError(f"Достигнут лимит участников команды ({MAX_TEAM_MEMBERS})")
+            token = _new_invite_token()
+            now = _utc_now()
+            expires_at = now + timedelta(hours=ttl_hours)
+            await conn.execute(
+                "INSERT INTO public.team_invites (token, team_id, role, created_by, expires_at, created_at) VALUES ($1,$2,$3,$4,$5,$6)",
+                token, team_id, role, creator_user_id, expires_at, now,
+            )
+        return {"token": token, "team_id": team_id, "role": role, "expires_at": _to_iso(expires_at)}
+
+    async def revoke_team_invite(self, token: str, user_id: int) -> None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow("SELECT team_id FROM public.team_invites WHERE token = $1", token)
+            if row is None:
+                raise NotFoundError("Приглашение не найдено")
+            role = await self._get_member_role(conn, row["team_id"], user_id)
+            if role != "owner":
+                raise ForbiddenError("Отозвать приглашение может только владелец команды")
+            await conn.execute("DELETE FROM public.team_invites WHERE token = $1", token)
+
+    async def accept_team_invite(
+        self,
+        token: str,
+        user_id: int,
+        *,
+        first_name: str = "",
+        username: str = "",
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                inv = await conn.fetchrow(
+                    """
+                    SELECT i.token, i.team_id, i.role, i.expires_at, i.accepted_at, t.title AS team_title
+                    FROM public.team_invites i
+                    JOIN public.teams t ON t.id = i.team_id
+                    WHERE i.token = $1
+                    FOR UPDATE OF i
+                    """,
+                    token,
+                )
+                if inv is None:
+                    raise NotFoundError("Приглашение не найдено или отозвано")
+                if inv["accepted_at"] is not None:
+                    raise ValidationError("Эта ссылка-приглашение уже использована")
+                if inv["expires_at"] <= now:
+                    raise ValidationError("Срок действия приглашения истёк")
+
+                existing_role = await self._get_member_role(conn, inv["team_id"], user_id)
+                if existing_role is None:
+                    cnt = int(await conn.fetchval("SELECT COUNT(*) FROM public.team_members WHERE team_id=$1", inv["team_id"]) or 0)
+                    if cnt >= MAX_TEAM_MEMBERS:
+                        raise ValidationError(f"В команде уже максимум участников ({MAX_TEAM_MEMBERS})")
+                    await conn.execute(
+                        "INSERT INTO public.team_members (team_id, user_id, role, first_name, username, joined_at) VALUES ($1,$2,$3,$4,$5,$6)",
+                        inv["team_id"], user_id, inv["role"], first_name[:80], username[:64], now,
+                    )
+                    final_role = inv["role"]
+                else:
+                    final_role = existing_role
+
+                await conn.execute(
+                    "UPDATE public.team_invites SET accepted_by=$1, accepted_at=$2 WHERE token=$3",
+                    user_id, now, token,
+                )
+        return {"team_id": inv["team_id"], "team_title": inv["team_title"], "role": final_role, "already_member": existing_role is not None}
+
+    async def update_team_member_role(self, team_id: str, actor_user_id: int, target_user_id: int, new_role: str) -> dict[str, Any]:
+        if new_role not in MANAGEABLE_ROLES:
+            raise ValidationError("Роль должна быть editor или author")
+        async with self.pool.acquire() as conn:
+            actor_role = await self._get_member_role(conn, team_id, actor_user_id)
+            if actor_role is None:
+                raise NotFoundError("Команда не найдена")
+            if actor_role != "owner":
+                raise ForbiddenError("Менять роли может только владелец команды")
+            target_role = await self._get_member_role(conn, team_id, target_user_id)
+            if target_role is None:
+                raise NotFoundError("Участник не найден")
+            if target_role == "owner":
+                raise ValidationError("Нельзя изменить роль владельца команды")
+            row = await conn.fetchrow(
+                "UPDATE public.team_members SET role=$1 WHERE team_id=$2 AND user_id=$3 RETURNING user_id, role, first_name, username, joined_at",
+                new_role, team_id, target_user_id,
+            )
+        return {
+            "user_id": int(row["user_id"]),
+            "role": row["role"],
+            "first_name": row["first_name"],
+            "username": row["username"],
+            "joined_at": _to_iso(row["joined_at"]),
+        }
+
+    async def remove_team_member(self, team_id: str, actor_user_id: int, target_user_id: int) -> None:
+        async with self.pool.acquire() as conn:
+            actor_role = await self._get_member_role(conn, team_id, actor_user_id)
+            if actor_role is None:
+                raise NotFoundError("Команда не найдена")
+            target_role = await self._get_member_role(conn, team_id, target_user_id)
+            if target_role is None:
+                raise NotFoundError("Участник не найден")
+            if target_role == "owner":
+                raise ValidationError("Владельца нельзя удалить из команды")
+            if actor_user_id != target_user_id and actor_role != "owner":
+                raise ForbiddenError("Удалять участников может только владелец команды")
+            await conn.execute("DELETE FROM public.team_members WHERE team_id=$1 AND user_id=$2", team_id, target_user_id)
+
+    async def list_team_reviewers(self, team_id: str, *, exclude_user_id: int | None = None) -> list[int]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT user_id FROM public.team_members WHERE team_id=$1 AND role IN ('owner','editor')",
+                team_id,
+            )
+        return [int(r["user_id"]) for r in rows if int(r["user_id"]) != exclude_user_id]
+
+    async def list_article_notify_recipients(self, article: dict[str, Any], *, exclude_user_id: int | None = None) -> list[int]:
+        recipients: set[int] = {int(article["user_id"])}
+        if article.get("assigned_editor_id"):
+            recipients.add(int(article["assigned_editor_id"]))
+        elif article.get("team_id"):
+            reviewers = await self.list_team_reviewers(str(article["team_id"]))
+            recipients.update(reviewers)
+        if exclude_user_id is not None:
+            recipients.discard(exclude_user_id)
+        return sorted(recipients)
 
     # --- Настройки профиля ---
 
@@ -397,11 +803,38 @@ class Database:
             "updated_at": _to_iso(row["updated_at"]),
         }
 
-    # --- Статьи ---
+    # --- Статьи (с правами команд) ---
 
-    async def list_articles(self, user_id: int, *, limit: int, offset: int, status_filter: str = "all", search: str = "") -> tuple[list[dict[str, Any]], int]:
-        where_parts = ["a.user_id = $1"]
+    async def list_articles(
+        self,
+        user_id: int,
+        *,
+        limit: int,
+        offset: int,
+        status_filter: str = "all",
+        search: str = "",
+        scope: str = "all",
+        team_id: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        where_parts: list[str] = []
         params: list[Any] = [user_id]
+
+        # Доступ: личные статьи ИЛИ командные (owner/editor видят все статьи команды, author — только свои)
+        access_expr = (
+            "( (a.team_id IS NULL AND a.user_id = $1)"
+            "  OR (a.team_id IS NOT NULL AND tm.user_id IS NOT NULL AND (tm.role IN ('owner','editor') OR a.user_id = $1)) )"
+        )
+        where_parts.append(access_expr)
+
+        if scope == "mine":
+            where_parts.append("a.user_id = $1 AND a.team_id IS NULL")
+        elif scope == "team":
+            where_parts.append("a.team_id IS NOT NULL")
+
+        if team_id:
+            params.append(team_id)
+            where_parts.append(f"a.team_id = ${len(params)}")
+
         if status_filter == "trash":
             where_parts.append("a.deleted_at IS NOT NULL")
         else:
@@ -412,22 +845,58 @@ class Database:
                 where_parts.append("EXISTS (SELECT 1 FROM public.article_publications p WHERE p.article_id = a.id AND p.status = 'active')")
             elif status_filter == "scheduled":
                 where_parts.append("EXISTS (SELECT 1 FROM public.scheduled_posts s WHERE s.article_id = a.id AND s.status IN ('pending', 'sending'))")
+            elif status_filter == "in_review":
+                where_parts.append("a.review_status = 'in_review'")
+
         cleaned = search.strip()
         if cleaned:
             params.append(f"%{cleaned}%")
             where_parts.append(f"a.title ILIKE ${len(params)}")
+
         where_sql = " AND ".join(where_parts)
         li, oi = len(params) + 1, len(params) + 2
         async with self.pool.acquire() as conn:
-            total = int(await conn.fetchval(f"SELECT COUNT(*) FROM public.articles a WHERE {where_sql}", *params) or 0)
+            total = int(
+                await conn.fetchval(
+                    f"""
+                    SELECT COUNT(*)
+                    FROM public.articles a
+                    LEFT JOIN public.team_members tm ON tm.team_id = a.team_id AND tm.user_id = $1
+                    WHERE {where_sql}
+                    """,
+                    *params,
+                ) or 0
+            )
             rows = await conn.fetch(
                 f"""
-                SELECT a.*, COALESCE(pub.active_count, 0) AS publications_count,
+                SELECT a.*,
+                       COALESCE(t.title, '') AS team_title,
+                       CASE WHEN a.team_id IS NULL THEN 'owner' ELSE COALESCE(tm.role, 'author') END AS my_role,
+                       COALESCE(pub.active_count, 0) AS publications_count,
                        COALESCE(sch.pending_count, 0) AS scheduled_count,
+                       COALESCE(cmt.open_count, 0) AS comments_open_count,
                        (COALESCE(pub.active_count, 0) > 0 AND a.updated_at > pub.max_edited_at) AS has_unpublished_changes
                 FROM public.articles a
-                LEFT JOIN (SELECT article_id, COUNT(*) FILTER (WHERE status = 'active') AS active_count, MAX(last_edited_at) FILTER (WHERE status = 'active') AS max_edited_at FROM public.article_publications GROUP BY article_id) pub ON pub.article_id = a.id
-                LEFT JOIN (SELECT article_id, COUNT(*) FILTER (WHERE status IN ('pending', 'sending')) AS pending_count FROM public.scheduled_posts GROUP BY article_id) sch ON sch.article_id = a.id
+                LEFT JOIN public.teams t ON t.id = a.team_id
+                LEFT JOIN public.team_members tm ON tm.team_id = a.team_id AND tm.user_id = $1
+                LEFT JOIN (
+                    SELECT article_id,
+                           COUNT(*) FILTER (WHERE status = 'active') AS active_count,
+                           MAX(last_edited_at) FILTER (WHERE status = 'active') AS max_edited_at
+                    FROM public.article_publications
+                    GROUP BY article_id
+                ) pub ON pub.article_id = a.id
+                LEFT JOIN (
+                    SELECT article_id,
+                           COUNT(*) FILTER (WHERE status IN ('pending', 'sending')) AS pending_count
+                    FROM public.scheduled_posts
+                    GROUP BY article_id
+                ) sch ON sch.article_id = a.id
+                LEFT JOIN (
+                    SELECT article_id, COUNT(*) FILTER (WHERE NOT is_resolved) AS open_count
+                    FROM public.block_comments
+                    GROUP BY article_id
+                ) cmt ON cmt.article_id = a.id
                 WHERE {where_sql}
                 ORDER BY COALESCE(a.deleted_at, a.updated_at) DESC
                 LIMIT ${li} OFFSET ${oi}
@@ -436,18 +905,49 @@ class Database:
             )
         return [self._row_to_article(r) for r in rows], total
 
-    async def get_article(self, article_id: str, user_id: int, *, include_deleted: bool = False, include_relations: bool = False) -> dict[str, Any]:
+    async def get_article(
+        self,
+        article_id: str,
+        user_id: int,
+        *,
+        include_deleted: bool = False,
+        include_relations: bool = False,
+    ) -> dict[str, Any]:
         clause = "" if include_deleted else "AND a.deleted_at IS NULL"
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
                 f"""
-                SELECT a.*, COALESCE(pub.active_count, 0) AS publications_count,
+                SELECT a.*,
+                       COALESCE(t.title, '') AS team_title,
+                       CASE WHEN a.team_id IS NULL THEN 'owner' ELSE COALESCE(tm.role, 'author') END AS my_role,
+                       COALESCE(pub.active_count, 0) AS publications_count,
                        COALESCE(sch.pending_count, 0) AS scheduled_count,
+                       COALESCE(cmt.open_count, 0) AS comments_open_count,
                        (COALESCE(pub.active_count, 0) > 0 AND a.updated_at > pub.max_edited_at) AS has_unpublished_changes
                 FROM public.articles a
-                LEFT JOIN (SELECT article_id, COUNT(*) FILTER (WHERE status = 'active') AS active_count, MAX(last_edited_at) FILTER (WHERE status = 'active') AS max_edited_at FROM public.article_publications GROUP BY article_id) pub ON pub.article_id = a.id
-                LEFT JOIN (SELECT article_id, COUNT(*) FILTER (WHERE status IN ('pending', 'sending')) AS pending_count FROM public.scheduled_posts GROUP BY article_id) sch ON sch.article_id = a.id
-                WHERE a.id = $1 AND a.user_id = $2 {clause}
+                LEFT JOIN public.teams t ON t.id = a.team_id
+                LEFT JOIN public.team_members tm ON tm.team_id = a.team_id AND tm.user_id = $2
+                LEFT JOIN (
+                    SELECT article_id,
+                           COUNT(*) FILTER (WHERE status = 'active') AS active_count,
+                           MAX(last_edited_at) FILTER (WHERE status = 'active') AS max_edited_at
+                    FROM public.article_publications
+                    GROUP BY article_id
+                ) pub ON pub.article_id = a.id
+                LEFT JOIN (
+                    SELECT article_id,
+                           COUNT(*) FILTER (WHERE status IN ('pending', 'sending')) AS pending_count
+                    FROM public.scheduled_posts
+                    GROUP BY article_id
+                ) sch ON sch.article_id = a.id
+                LEFT JOIN (
+                    SELECT article_id, COUNT(*) FILTER (WHERE NOT is_resolved) AS open_count
+                    FROM public.block_comments
+                    GROUP BY article_id
+                ) cmt ON cmt.article_id = a.id
+                WHERE a.id = $1 {clause}
+                  AND ( (a.team_id IS NULL AND a.user_id = $2)
+                        OR (a.team_id IS NOT NULL AND tm.user_id IS NOT NULL AND (tm.role IN ('owner','editor') OR a.user_id = $2)) )
                 """,
                 article_id, user_id,
             )
@@ -455,8 +955,8 @@ class Database:
                 raise NotFoundError("Статья не найдена")
             article = self._row_to_article(row)
             if include_relations:
-                pub_rows = await conn.fetch("SELECT * FROM public.article_publications WHERE article_id=$1 AND user_id=$2 ORDER BY published_at DESC", article_id, user_id)
-                sch_rows = await conn.fetch("SELECT s.*, a.title AS article_title FROM public.scheduled_posts s JOIN public.articles a ON a.id=s.article_id WHERE s.article_id=$1 AND s.user_id=$2 AND s.status IN ('pending','sending','failed') ORDER BY s.scheduled_for ASC", article_id, user_id)
+                pub_rows = await conn.fetch("SELECT * FROM public.article_publications WHERE article_id=$1 ORDER BY published_at DESC", article_id)
+                sch_rows = await conn.fetch("SELECT s.*, a.title AS article_title FROM public.scheduled_posts s JOIN public.articles a ON a.id=s.article_id WHERE s.article_id=$1 AND s.status IN ('pending','sending','failed') ORDER BY s.scheduled_for ASC", article_id)
                 article["publications"] = [self._row_to_publication(r) for r in pub_rows]
                 article["scheduled_posts"] = [self._row_to_scheduled(r) for r in sch_rows]
         return article
@@ -479,42 +979,103 @@ class Database:
         article["is_published"] = bool(row["is_published"])
         return article
 
-    async def create_article(self, user_id: int, title: str, blocks: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str, Any]:
+    async def create_article(
+        self,
+        user_id: int,
+        title: str,
+        blocks: list[dict[str, Any]],
+        settings: dict[str, Any],
+        *,
+        team_id: str | None = None,
+    ) -> dict[str, Any]:
         aid, now = _new_hex_id(), _utc_now()
+        if team_id:
+            async with self.pool.acquire() as conn:
+                if await self._get_member_role(conn, team_id, user_id) is None:
+                    raise ForbiddenError("Вы не состоите в этой команде")
         async with self.pool.acquire() as conn:
-            row = await conn.fetchrow("INSERT INTO public.articles (id, user_id, title, blocks, settings, created_at, updated_at) VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7) RETURNING *", aid, user_id, title, json.dumps(blocks, ensure_ascii=False), json.dumps(settings, ensure_ascii=False), now, now)
-        return self._row_to_article(row)
+            await conn.execute(
+                "INSERT INTO public.articles (id, user_id, title, blocks, settings, team_id, review_status, created_at, updated_at) VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,'draft',$7,$7)",
+                aid, user_id, title, json.dumps(blocks, ensure_ascii=False), json.dumps(settings, ensure_ascii=False), team_id, now,
+            )
+        return await self.get_article(aid, user_id)
 
-    async def update_article(self, article_id: str, user_id: int, title: str, blocks: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str, Any]:
+    async def update_article(
+        self,
+        article_id: str,
+        user_id: int,
+        title: str,
+        blocks: list[dict[str, Any]],
+        settings: dict[str, Any],
+    ) -> dict[str, Any]:
+        await self.get_article(article_id, user_id)
         now = _utc_now()
         async with self.pool.acquire() as conn:
-            row = await conn.fetchrow("UPDATE public.articles SET title=$1, blocks=$2::jsonb, settings=$3::jsonb, updated_at=$4 WHERE id=$5 AND user_id=$6 AND deleted_at IS NULL RETURNING id", title, json.dumps(blocks, ensure_ascii=False), json.dumps(settings, ensure_ascii=False), now, article_id, user_id)
-        if row is None:
-            raise NotFoundError("Статья не найдена")
+            await conn.execute(
+                "UPDATE public.articles SET title=$1, blocks=$2::jsonb, settings=$3::jsonb, updated_at=$4 WHERE id=$5 AND deleted_at IS NULL",
+                title, json.dumps(blocks, ensure_ascii=False), json.dumps(settings, ensure_ascii=False), now, article_id,
+            )
         return await self.get_article(article_id, user_id, include_relations=True)
 
+    async def assign_article_team(self, article_id: str, user_id: int, team_id: str | None) -> dict[str, Any]:
+        article = await self.get_article(article_id, user_id)
+        if article["user_id"] != user_id and article["my_role"] != "owner":
+            raise ForbiddenError("Переносить статью в команду может её автор или владелец текущей команды")
+        async with self.pool.acquire() as conn:
+            if team_id is not None and await self._get_member_role(conn, team_id, user_id) is None:
+                raise ForbiddenError("Вы не состоите в выбранной команде")
+            await conn.execute(
+                "UPDATE public.articles SET team_id=$1, assigned_editor_id=NULL, review_status='draft', updated_at=$2 WHERE id=$3",
+                team_id, _utc_now(), article_id,
+            )
+        return await self.get_article(article_id, user_id, include_relations=True)
+
+    async def update_article_review(
+        self,
+        article_id: str,
+        *,
+        review_status: str,
+        assigned_editor_id: int | None = None,
+        keep_assigned: bool = False,
+    ) -> None:
+        if review_status not in REVIEW_STATUSES:
+            raise ValidationError(f"Некорректный статус проверки: {review_status}")
+        async with self.pool.acquire() as conn:
+            if keep_assigned:
+                await conn.execute(
+                    "UPDATE public.articles SET review_status=$1, updated_at=$2 WHERE id=$3 AND deleted_at IS NULL",
+                    review_status, _utc_now(), article_id,
+                )
+            else:
+                await conn.execute(
+                    "UPDATE public.articles SET review_status=$1, assigned_editor_id=$2, updated_at=$3 WHERE id=$4 AND deleted_at IS NULL",
+                    review_status, assigned_editor_id, _utc_now(), article_id,
+                )
+
     async def soft_delete_article(self, article_id: str, user_id: int) -> None:
+        article = await self.get_article(article_id, user_id)
+        if article["team_id"] and article["my_role"] == "author" and article["publications_count"] > 0:
+            raise ForbiddenError("Автор не может удалить уже опубликованную статью команды")
         now = _utc_now()
         async with self.pool.acquire() as conn:
             async with conn.transaction():
-                did = await conn.fetchval("UPDATE public.articles SET deleted_at=$1, updated_at=$1 WHERE id=$2 AND user_id=$3 AND deleted_at IS NULL RETURNING id", now, article_id, user_id)
-                if did is None:
-                    raise NotFoundError("Статья не найдена")
-                await conn.execute("UPDATE public.scheduled_posts SET status='cancelled', updated_at=$1 WHERE article_id=$2 AND user_id=$3 AND status='pending'", now, article_id, user_id)
+                await conn.execute("UPDATE public.articles SET deleted_at=$1, updated_at=$1 WHERE id=$2 AND deleted_at IS NULL", now, article_id)
+                await conn.execute("UPDATE public.scheduled_posts SET status='cancelled', updated_at=$1 WHERE article_id=$2 AND status='pending'", now, article_id)
 
     async def restore_article(self, article_id: str, user_id: int) -> dict[str, Any]:
-        now = _utc_now()
-        async with self.pool.acquire() as conn:
-            rid = await conn.fetchval("UPDATE public.articles SET deleted_at=NULL, updated_at=$1 WHERE id=$2 AND user_id=$3 AND deleted_at IS NOT NULL RETURNING id", now, article_id, user_id)
-        if rid is None:
+        article = await self.get_article(article_id, user_id, include_deleted=True)
+        if not article.get("deleted_at"):
             raise NotFoundError("Статья не найдена в корзине")
+        async with self.pool.acquire() as conn:
+            await conn.execute("UPDATE public.articles SET deleted_at=NULL, updated_at=$1 WHERE id=$2", _utc_now(), article_id)
         return await self.get_article(article_id, user_id, include_relations=True)
 
     async def delete_article_permanent(self, article_id: str, user_id: int) -> None:
+        article = await self.get_article(article_id, user_id, include_deleted=True)
+        if article["team_id"] and article["my_role"] != "owner":
+            raise ForbiddenError("Окончательно удалить статью команды может только владелец")
         async with self.pool.acquire() as conn:
-            did = await conn.fetchval("DELETE FROM public.articles WHERE id=$1 AND user_id=$2 RETURNING id", article_id, user_id)
-        if did is None:
-            raise NotFoundError("Статья не найдена")
+            await conn.execute("DELETE FROM public.articles WHERE id=$1", article_id)
 
     async def purge_expired_trash(self, retention_days: int) -> int:
         async with self.pool.acquire() as conn:
@@ -526,48 +1087,228 @@ class Database:
 
     async def duplicate_article(self, article_id: str, user_id: int) -> dict[str, Any]:
         src = await self.get_article(article_id, user_id)
-        return await self.create_article(user_id, f"{src['title']} (копия)", src["blocks"], src["settings"])
+        return await self.create_article(user_id, f"{src['title']} (копия)", src["blocks"], src["settings"], team_id=src.get("team_id"))
+
+    # --- Комментарии к блокам (Трек 3) ---
+
+    async def list_article_comments(self, article_id: str, user_id: int) -> list[dict[str, Any]]:
+        await self.get_article(article_id, user_id)
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT * FROM public.block_comments WHERE article_id=$1 ORDER BY created_at ASC",
+                article_id,
+            )
+        return [self._row_to_comment(r) for r in rows]
+
+    async def add_article_comment(
+        self,
+        article_id: str,
+        *,
+        block_index: int,
+        author_user_id: int,
+        author_name: str,
+        text: str,
+        is_client: bool = False,
+    ) -> dict[str, Any]:
+        cid, now = _new_hex_id(), _utc_now()
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                INSERT INTO public.block_comments (id, article_id, block_index, author_user_id, author_name, text, is_client, is_resolved, created_at)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,FALSE,$8)
+                RETURNING *
+                """,
+                cid, article_id, block_index, author_user_id, author_name.strip()[:80] or "Участник", text.strip(), is_client, now,
+            )
+        return self._row_to_comment(row)
+
+    async def toggle_comment_resolved(self, comment_id: str, user_id: int) -> dict[str, Any]:
+        async with self.pool.acquire() as conn:
+            existing = await conn.fetchrow("SELECT * FROM public.block_comments WHERE id=$1", comment_id)
+        if existing is None:
+            raise NotFoundError("Комментарий не найден")
+        article = await self.get_article(existing["article_id"], user_id)
+        if int(existing["author_user_id"]) != user_id and article["my_role"] not in {"owner", "editor"}:
+            raise ForbiddenError("Менять статус комментария может его автор, редактор или владелец")
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE public.block_comments SET is_resolved = NOT is_resolved WHERE id=$1 RETURNING *",
+                comment_id,
+            )
+        return self._row_to_comment(row)
+
+    async def delete_comment(self, comment_id: str, user_id: int) -> None:
+        async with self.pool.acquire() as conn:
+            existing = await conn.fetchrow("SELECT * FROM public.block_comments WHERE id=$1", comment_id)
+        if existing is None:
+            raise NotFoundError("Комментарий не найден")
+        article = await self.get_article(existing["article_id"], user_id)
+        if int(existing["author_user_id"]) != user_id and article["my_role"] not in {"owner", "editor"}:
+            raise ForbiddenError("Удалить комментарий может его автор, редактор или владелец")
+        async with self.pool.acquire() as conn:
+            await conn.execute("DELETE FROM public.block_comments WHERE id=$1", comment_id)
+
+    async def count_share_client_comments(self, article_id: str) -> int:
+        async with self.pool.acquire() as conn:
+            return int(await conn.fetchval("SELECT COUNT(*) FROM public.block_comments WHERE article_id=$1 AND is_client=TRUE", article_id) or 0)
+
+    # --- Внешнее read-only согласование (share links, Трек 3) ---
+
+    async def create_share_token(
+        self,
+        article_id: str,
+        user_id: int,
+        *,
+        days: int,
+        allow_comments: bool = True,
+        allow_approval: bool = True,
+    ) -> dict[str, Any]:
+        article = await self.get_article(article_id, user_id)
+        if article["team_id"] and article["my_role"] not in {"owner", "editor"}:
+            raise ForbiddenError("Создавать внешнюю ссылку согласования может редактор или владелец")
+        token = _new_share_token()
+        now = _utc_now()
+        expires_at = now + timedelta(days=days)
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                INSERT INTO public.article_share_tokens (token, article_id, user_id, allow_comments, allow_approval, expires_at, created_at)
+                VALUES ($1,$2,$3,$4,$5,$6,$7)
+                RETURNING *
+                """,
+                token, article_id, user_id, allow_comments, allow_approval, expires_at, now,
+            )
+        return self._row_to_share(row)
+
+    async def list_share_tokens(self, article_id: str, user_id: int) -> list[dict[str, Any]]:
+        await self.get_article(article_id, user_id)
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT * FROM public.article_share_tokens WHERE article_id=$1 AND expires_at > NOW() ORDER BY created_at DESC",
+                article_id,
+            )
+        return [self._row_to_share(r) for r in rows]
+
+    async def revoke_share_token(self, token: str, user_id: int) -> None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow("SELECT article_id FROM public.article_share_tokens WHERE token=$1", token)
+        if row is None:
+            raise NotFoundError("Ссылка не найдена")
+        article = await self.get_article(row["article_id"], user_id)
+        if article["team_id"] and article["my_role"] not in {"owner", "editor"}:
+            raise ForbiddenError("Отозвать ссылку может редактор или владелец")
+        async with self.pool.acquire() as conn:
+            await conn.execute("DELETE FROM public.article_share_tokens WHERE token=$1", token)
+
+    async def get_share_context(self, token: str) -> dict[str, Any]:
+        async with self.pool.acquire() as conn:
+            share_row = await conn.fetchrow(
+                "SELECT * FROM public.article_share_tokens WHERE token=$1 AND expires_at > NOW()",
+                token,
+            )
+            if share_row is None:
+                raise NotFoundError("Ссылка недействительна или срок её действия истёк")
+            art_row = await conn.fetchrow(
+                "SELECT * FROM public.articles WHERE id=$1 AND deleted_at IS NULL",
+                share_row["article_id"],
+            )
+            if art_row is None:
+                raise NotFoundError("Статья удалена автором")
+            comment_rows = await conn.fetch(
+                "SELECT * FROM public.block_comments WHERE article_id=$1 AND is_client=TRUE ORDER BY created_at ASC",
+                share_row["article_id"],
+            )
+        return {
+            "share": self._row_to_share(share_row),
+            "article": self._row_to_article(art_row),
+            "comments": [self._row_to_comment(r) for r in comment_rows],
+        }
+
+    async def mark_share_approved(self, token: str, client_name: str) -> dict[str, Any]:
+        ctx = await self.get_share_context(token)
+        share = ctx["share"]
+        if not share["allow_approval"]:
+            raise ForbiddenError("Согласование по этой ссылке отключено")
+        now = _utc_now()
+        cleaned_name = client_name.strip()[:80] or "Клиент"
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    "UPDATE public.article_share_tokens SET approved_at=COALESCE(approved_at,$1), approved_by_name=COALESCE(approved_by_name,$2) WHERE token=$3 RETURNING *",
+                    now, cleaned_name, token,
+                )
+                await conn.execute(
+                    "UPDATE public.articles SET review_status='approved', updated_at=$1 WHERE id=$2",
+                    now, share["article_id"],
+                )
+        return {"share": self._row_to_share(row), "article": ctx["article"]}
 
     # --- Публикации и календарь ---
 
-    async def record_publication(self, *, article_id: str, user_id: int, channel_id: int, message_id: int, channel_title: str, channel_username: str, delivery_mode: str, content_hash: str) -> dict[str, Any]:
+    async def record_publication(
+        self,
+        *,
+        article_id: str,
+        user_id: int,
+        channel_id: int,
+        message_id: int,
+        channel_title: str,
+        channel_username: str,
+        delivery_mode: str,
+        content_hash: str,
+    ) -> dict[str, Any]:
         pid, now = _new_hex_id(), _utc_now()
         async with self.pool.acquire() as conn:
             async with conn.transaction():
-                row = await conn.fetchrow("INSERT INTO public.article_publications (id, article_id, user_id, channel_id, message_id, channel_title, channel_username, delivery_mode, content_hash, status, published_at, last_edited_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'active',$10,$10) RETURNING *", pid, article_id, user_id, channel_id, message_id, channel_title, channel_username, delivery_mode, content_hash, now)
-                await conn.execute("UPDATE public.articles SET published_channel_id=$1, published_message_id=$2, published_at=$3 WHERE id=$4 AND user_id=$5", channel_id, message_id, now, article_id, user_id)
+                row = await conn.fetchrow(
+                    "INSERT INTO public.article_publications (id, article_id, user_id, channel_id, message_id, channel_title, channel_username, delivery_mode, content_hash, status, published_at, last_edited_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'active',$10,$10) RETURNING *",
+                    pid, article_id, user_id, channel_id, message_id, channel_title, channel_username, delivery_mode, content_hash, now,
+                )
+                await conn.execute(
+                    "UPDATE public.articles SET published_channel_id=$1, published_message_id=$2, published_at=$3 WHERE id=$4",
+                    channel_id, message_id, now, article_id,
+                )
         return self._row_to_publication(row)
 
     async def get_publication(self, publication_id: str, user_id: int) -> dict[str, Any]:
         async with self.pool.acquire() as conn:
-            row = await conn.fetchrow("SELECT * FROM public.article_publications WHERE id=$1 AND user_id=$2", publication_id, user_id)
+            row = await conn.fetchrow("SELECT * FROM public.article_publications WHERE id=$1", publication_id)
         if row is None:
             raise NotFoundError("Публикация не найдена")
+        await self.get_article(row["article_id"], user_id)
         return self._row_to_publication(row)
 
     async def mark_publication_edited(self, publication_id: str, user_id: int, content_hash: str) -> dict[str, Any]:
+        pub = await self.get_publication(publication_id, user_id)
         now = _utc_now()
         async with self.pool.acquire() as conn:
-            row = await conn.fetchrow("UPDATE public.article_publications SET last_edited_at=$1, content_hash=$2, status='active' WHERE id=$3 AND user_id=$4 RETURNING *", now, content_hash, publication_id, user_id)
-        if row is None:
-            raise NotFoundError("Публикация не найдена")
+            row = await conn.fetchrow(
+                "UPDATE public.article_publications SET last_edited_at=$1, content_hash=$2, status='active' WHERE id=$3 RETURNING *",
+                now, content_hash, pub["id"],
+            )
         return self._row_to_publication(row)
 
     async def mark_publication_status(self, publication_id: str, user_id: int, status: str) -> None:
+        pub = await self.get_publication(publication_id, user_id)
         async with self.pool.acquire() as conn:
-            await conn.execute("UPDATE public.article_publications SET status=$1 WHERE id=$2 AND user_id=$3", status, publication_id, user_id)
+            await conn.execute("UPDATE public.article_publications SET status=$1 WHERE id=$2", status, pub["id"])
 
     async def delete_publication(self, publication_id: str, user_id: int) -> None:
+        pub = await self.get_publication(publication_id, user_id)
+        article = await self.get_article(pub["article_id"], user_id)
+        if article["team_id"] and article["my_role"] not in {"owner", "editor"}:
+            raise ForbiddenError("Отвязать публикацию может редактор или владелец")
         async with self.pool.acquire() as conn:
             async with conn.transaction():
-                row = await conn.fetchrow("DELETE FROM public.article_publications WHERE id=$1 AND user_id=$2 RETURNING article_id", publication_id, user_id)
-                if row is None:
-                    raise NotFoundError("Публикация не найдена")
-                latest = await conn.fetchrow("SELECT channel_id, message_id, published_at FROM public.article_publications WHERE article_id=$1 AND user_id=$2 AND status='active' ORDER BY published_at DESC LIMIT 1", row["article_id"], user_id)
+                await conn.execute("DELETE FROM public.article_publications WHERE id=$1", pub["id"])
+                latest = await conn.fetchrow(
+                    "SELECT channel_id, message_id, published_at FROM public.article_publications WHERE article_id=$1 AND status='active' ORDER BY published_at DESC LIMIT 1",
+                    pub["article_id"],
+                )
                 if latest is None:
-                    await conn.execute("UPDATE public.articles SET published_channel_id=NULL, published_message_id=NULL, published_at=NULL WHERE id=$1 AND user_id=$2", row["article_id"], user_id)
+                    await conn.execute("UPDATE public.articles SET published_channel_id=NULL, published_message_id=NULL, published_at=NULL WHERE id=$1", pub["article_id"])
                 else:
-                    await conn.execute("UPDATE public.articles SET published_channel_id=$1, published_message_id=$2, published_at=$3 WHERE id=$4 AND user_id=$5", latest["channel_id"], latest["message_id"], latest["published_at"], row["article_id"], user_id)
+                    await conn.execute("UPDATE public.articles SET published_channel_id=$1, published_message_id=$2, published_at=$3 WHERE id=$4", latest["channel_id"], latest["message_id"], latest["published_at"], pub["article_id"])
 
     async def list_calendar_items(self, user_id: int, start_utc: datetime, end_utc: datetime) -> dict[str, list[dict[str, Any]]]:
         async with self.pool.acquire() as conn:
@@ -575,7 +1316,7 @@ class Database:
             pub_rows = await conn.fetch("SELECT p.*, a.title AS article_title FROM public.article_publications p JOIN public.articles a ON a.id=p.article_id WHERE p.user_id=$1 AND a.deleted_at IS NULL AND p.status='active' AND p.published_at>=$2 AND p.published_at<=$3 ORDER BY p.published_at ASC", user_id, start_utc, end_utc)
         return {"scheduled": [self._row_to_scheduled(r) for r in sch_rows], "published": [{**self._row_to_publication(r), "article_title": r["article_title"]} for r in pub_rows]}
 
-    # --- Интерактивные виджеты, закладки и аналитика (Этап 3) ---
+    # --- Интерактивные виджеты, закладки и аналитика ---
 
     async def record_button_event(self, *, article_id: str, widget_id: str, kind: str, voter_user_id: int, option_index: int | None = None) -> int:
         async with self.pool.acquire() as conn:
@@ -696,7 +1437,7 @@ class Database:
                 widgets_report.append(entry)
             elif btype == "buttons":
                 wid = str(block.get("widget_id") or "")
-                for b_idx, btn in enumerate(block.get("buttons", [])):
+                for btn in block.get("buttons", []):
                     if isinstance(btn, dict) and btn.get("button_type") == "callback_data" and wid:
                         wstats = stats_by_wid.get(wid, {"clicks": 0, "unique_users": 0})
                         widgets_report.append({
@@ -726,18 +1467,26 @@ class Database:
         return self._row_to_scheduled(row)
 
     async def list_scheduled_posts(self, user_id: int, *, article_id: str | None = None) -> list[dict[str, Any]]:
-        async with self.pool.acquire() as conn:
-            if article_id:
-                rows = await conn.fetch("SELECT s.*, a.title AS article_title FROM public.scheduled_posts s JOIN public.articles a ON a.id=s.article_id WHERE s.user_id=$1 AND s.article_id=$2 AND s.status IN ('pending','sending','failed') ORDER BY s.scheduled_for ASC", user_id, article_id)
-            else:
+        if article_id:
+            await self.get_article(article_id, user_id)
+            async with self.pool.acquire() as conn:
+                rows = await conn.fetch("SELECT s.*, a.title AS article_title FROM public.scheduled_posts s JOIN public.articles a ON a.id=s.article_id WHERE s.article_id=$1 AND s.status IN ('pending','sending','failed') ORDER BY s.scheduled_for ASC", article_id)
+        else:
+            async with self.pool.acquire() as conn:
                 rows = await conn.fetch("SELECT s.*, a.title AS article_title FROM public.scheduled_posts s JOIN public.articles a ON a.id=s.article_id WHERE s.user_id=$1 AND s.status IN ('pending','sending','failed') ORDER BY s.scheduled_for ASC", user_id)
         return [self._row_to_scheduled(r) for r in rows]
 
     async def cancel_scheduled_post(self, schedule_id: str, user_id: int) -> None:
         async with self.pool.acquire() as conn:
-            did = await conn.fetchval("UPDATE public.scheduled_posts SET status='cancelled', updated_at=$1 WHERE id=$2 AND user_id=$3 AND status IN ('pending','failed') RETURNING id", _utc_now(), schedule_id, user_id)
-        if did is None:
+            row = await conn.fetchrow("SELECT id, article_id, user_id, status FROM public.scheduled_posts WHERE id=$1", schedule_id)
+        if row is None or row["status"] not in {"pending", "failed"}:
             raise NotFoundError("Отложенная публикация не найдена или уже выполняется")
+        if int(row["user_id"]) != user_id:
+            article = await self.get_article(row["article_id"], user_id)
+            if article["my_role"] not in {"owner", "editor"}:
+                raise ForbiddenError("Отменить публикацию может её автор, редактор или владелец")
+        async with self.pool.acquire() as conn:
+            await conn.execute("UPDATE public.scheduled_posts SET status='cancelled', updated_at=$1 WHERE id=$2", _utc_now(), schedule_id)
 
     async def recover_stale_scheduled_locks(self, lock_timeout_seconds: int) -> int:
         async with self.pool.acquire() as conn:
@@ -774,13 +1523,15 @@ class Database:
         return self._row_to_revision(row)
 
     async def list_revisions(self, article_id: str, user_id: int) -> list[dict[str, Any]]:
+        await self.get_article(article_id, user_id)
         async with self.pool.acquire() as conn:
-            rows = await conn.fetch("SELECT id, article_id, title, reason, created_at, jsonb_array_length(blocks) AS blocks_count FROM public.article_revisions WHERE article_id=$1 AND user_id=$2 ORDER BY created_at DESC, id DESC", article_id, user_id)
+            rows = await conn.fetch("SELECT id, article_id, title, reason, created_at, jsonb_array_length(blocks) AS blocks_count FROM public.article_revisions WHERE article_id=$1 ORDER BY created_at DESC, id DESC", article_id)
         return [self._row_to_revision(r) for r in rows]
 
     async def get_revision(self, revision_id: str, article_id: str, user_id: int) -> dict[str, Any]:
+        await self.get_article(article_id, user_id)
         async with self.pool.acquire() as conn:
-            row = await conn.fetchrow("SELECT *, jsonb_array_length(blocks) AS blocks_count FROM public.article_revisions WHERE id=$1 AND article_id=$2 AND user_id=$3", revision_id, article_id, user_id)
+            row = await conn.fetchrow("SELECT *, jsonb_array_length(blocks) AS blocks_count FROM public.article_revisions WHERE id=$1 AND article_id=$2", revision_id, article_id)
         if row is None:
             raise NotFoundError("Версия статьи не найдена")
         return self._row_to_revision(row)

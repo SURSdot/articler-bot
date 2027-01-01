@@ -1,7 +1,8 @@
-"""FastAPI REST API (Этап 3: аналитика кликов, закладки, настройки, календарь, шаблоны, медиа и эмодзи)."""
+"""FastAPI REST API (команды, ревью, комментарии к блокам, внешнее согласование, аналитика, медиа)."""
 
 import asyncio
 import hmac
+import html
 import logging
 import mimetypes
 import re
@@ -11,11 +12,11 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot, Dispatcher
-from aiogram.types import Update
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Update, WebAppInfo
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -25,6 +26,7 @@ from config import (
     HEADER_INIT_DATA,
     HEADER_PROXY_SECRET,
     HEADER_WEBHOOK_SECRET,
+    MAX_COMMENT_CHARS,
     MAX_IMPORT_RAW_CHARS,
     MIME_EXTENSION_MAP,
     PUBLIC_HEALTH_PATH,
@@ -32,16 +34,19 @@ from config import (
     RICH_MESSAGE_MAX_BLOCKS,
     RICH_MESSAGE_MAX_CHARS,
     RICH_MESSAGE_MAX_MEDIA,
+    SHARE_LINK_DEFAULT_DAYS,
+    TEAM_INVITE_TTL_HOURS,
     TRASH_RETENTION_DAYS,
     UPDATE_ALL_SYNC_THRESHOLD,
     WEBAPP_DIR,
     Settings,
 )
-from database import Database
+from database import MAX_SHARE_CLIENT_COMMENTS, Database
 from emoji_service import EmojiService
-from exceptions import AppError, AuthenticationError, ValidationError
+from exceptions import AppError, AuthenticationError, ForbiddenError, NotFoundError, ValidationError
 from importer import parse_markup_to_blocks
 from security import TelegramUser, create_media_access_token, validate_init_data, verify_media_access_token
+from share_view import SHARE_CSP_HEADER, render_share_preview_page
 from storage import MediaStorage
 from telegram_publisher import TelegramPublisher
 
@@ -51,8 +56,10 @@ mimetypes.add_type("font/woff2", ".woff2")
 logger = logging.getLogger(__name__)
 SAFE_FILENAME_PATTERN = re.compile(r"[^A-Za-z0-9._-]+")
 VAR_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_]{1,40}$")
+SHARE_TOKEN_PATTERN = re.compile(r"^shared_[A-Za-z0-9_-]{20,64}$")
 MAX_CUSTOM_VARIABLES = 30
 MAX_CUSTOM_VAR_VALUE_LEN = 500
+MAX_SHARE_LINK_DAYS = 30
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 
 
@@ -70,12 +77,17 @@ class ArticleCreatePayload(BaseModel):
     title: str = Field(default="Без названия", min_length=1, max_length=160)
     blocks: list[dict[str, Any]] = Field(default_factory=list)
     settings: ArticleSettingsPayload = Field(default_factory=ArticleSettingsPayload)
+    team_id: str | None = None
 
 
 class ArticleUpdatePayload(BaseModel):
     title: str = Field(..., min_length=1, max_length=160)
     blocks: list[dict[str, Any]] = Field(default_factory=list)
     settings: ArticleSettingsPayload = Field(default_factory=ArticleSettingsPayload)
+
+
+class ArticleTeamPayload(BaseModel):
+    team_id: str | None = None
 
 
 class ArticleImportNewPayload(BaseModel):
@@ -88,6 +100,47 @@ class ArticleImportIntoPayload(BaseModel):
     text: str = Field(..., min_length=1, max_length=MAX_IMPORT_RAW_CHARS)
     format: str = Field(default="auto", pattern="^(auto|markdown|html)$")
     mode: str = Field(default="append", pattern="^(append|replace)$")
+
+
+class TeamCreatePayload(BaseModel):
+    title: str = Field(..., min_length=1, max_length=120)
+
+
+class TeamInvitePayload(BaseModel):
+    role: str = Field(default="author", pattern="^(editor|author)$")
+
+
+class TeamMemberRolePayload(BaseModel):
+    role: str = Field(..., pattern="^(editor|author)$")
+
+
+class ReviewSubmitPayload(BaseModel):
+    editor_id: int | None = None
+    note: str = Field(default="", max_length=MAX_COMMENT_CHARS)
+
+
+class ReviewChangesPayload(BaseModel):
+    comment: str = Field(default="", max_length=MAX_COMMENT_CHARS)
+
+
+class CommentCreatePayload(BaseModel):
+    block_index: int = Field(default=-1, ge=-1, le=RICH_MESSAGE_MAX_BLOCKS)
+    text: str = Field(..., min_length=1, max_length=MAX_COMMENT_CHARS)
+
+
+class ShareCreatePayload(BaseModel):
+    days: int = Field(default=SHARE_LINK_DEFAULT_DAYS, ge=1, le=MAX_SHARE_LINK_DAYS)
+    allow_comments: bool = True
+    allow_approval: bool = True
+
+
+class ClientCommentPayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    text: str = Field(..., min_length=1, max_length=MAX_COMMENT_CHARS)
+
+
+class ClientApprovePayload(BaseModel):
+    name: str = Field(default="", max_length=80)
 
 
 class SnippetCreatePayload(BaseModel):
@@ -146,6 +199,31 @@ def _safe_disposition_name(raw_name: str) -> str:
     return SAFE_FILENAME_PATTERN.sub("_", raw_name).strip("._")[:80] or "file"
 
 
+def _display_user_name(user: TelegramUser) -> str:
+    full = f"{user.first_name} {user.last_name}".strip()
+    if full:
+        return full[:80]
+    if user.username:
+        return f"@{user.username}"[:80]
+    return f"User {user.id}"
+
+
+def _open_article_keyboard(webapp_url: str, article_id: str, *, include_review_actions: bool = False) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(text="Открыть в Articler", web_app=WebAppInfo(url=f"{webapp_url}/?open={article_id}"))]]
+    if include_review_actions:
+        rows.append([
+            InlineKeyboardButton(text="Одобрить", callback_data=f"rv:ok:{article_id}"),
+            InlineKeyboardButton(text="На доработку", callback_data=f"rv:fix:{article_id}"),
+        ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _track_task(coro: Any) -> None:
+    task = asyncio.create_task(coro)
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+
+
 def create_api_app(
     *,
     settings: Settings,
@@ -157,7 +235,7 @@ def create_api_app(
     emoji_service: EmojiService,
     lifespan: Any = None,
 ) -> FastAPI:
-    app = FastAPI(title="Articler API", version="3.0.0", lifespan=lifespan)
+    app = FastAPI(title="Articler API", version="3.1.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def proxy_auth_middleware(request: Request, call_next: Any) -> Any:
@@ -197,7 +275,11 @@ def create_api_app(
         return JSONResponse(status_code=500, content={"ok": False, "error": "internal_error", "message": "Внутренняя ошибка сервера"})
 
     async def current_user(init_data: str = Header(default="", alias=HEADER_INIT_DATA)) -> TelegramUser:
-        return validate_init_data(init_data, settings.bot_token, ttl_seconds=settings.init_data_ttl_seconds, allowed_user_ids=settings.allowed_user_id_set).user
+        validated = validate_init_data(init_data, settings.bot_token, ttl_seconds=settings.init_data_ttl_seconds)
+        allowed = settings.allowed_user_id_set
+        if allowed and validated.user.id not in allowed and not await db.is_any_team_member(validated.user.id):
+            raise AuthenticationError("Доступ к редактору ограничен", status_code=403, error_code="user_not_allowed")
+        return validated.user
 
     def _serialize_media_item(item: dict[str, Any], user_id: int) -> dict[str, Any]:
         preview_url = None
@@ -229,6 +311,16 @@ def create_api_app(
             result.append({"short_name": pack["short_name"], "title": pack["title"], "created_at": pack["created_at"], "items": items})
         return result
 
+    def _serialize_share(share: dict[str, Any]) -> dict[str, Any]:
+        return {**share, "url": f"{settings.webapp_url}/preview/{share['token']}"}
+
+    async def _notify_recipients(recipients: list[int], text: str, article_id: str, *, include_review_actions: bool = False) -> None:
+        if not recipients:
+            return
+        kb = _open_article_keyboard(settings.webapp_url, article_id, include_review_actions=include_review_actions)
+        for uid in recipients:
+            _track_task(publisher.notify_user(uid, text, reply_markup=kb))
+
     @app.get(PUBLIC_HEALTH_PATH)
     async def health() -> dict[str, Any]:
         return {"ok": True, "status": "healthy"}
@@ -244,9 +336,58 @@ def create_api_app(
                 "max_chars": RICH_MESSAGE_MAX_CHARS, "fold_chars": RICH_MESSAGE_FOLD_CHARS,
                 "max_blocks": RICH_MESSAGE_MAX_BLOCKS, "max_media": RICH_MESSAGE_MAX_MEDIA,
                 "max_upload_size_mb": settings.max_upload_size_mb, "max_import_chars": MAX_IMPORT_RAW_CHARS,
-                "trash_retention_days": TRASH_RETENTION_DAYS,
+                "trash_retention_days": TRASH_RETENTION_DAYS, "max_comment_chars": MAX_COMMENT_CHARS,
             },
         }
+
+    # --- Команды, роли и инвайты (Трек 3) ---
+
+    @app.get("/api/teams")
+    async def list_teams(user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        return {"ok": True, "items": await db.list_user_teams(user.id)}
+
+    @app.post("/api/teams")
+    async def create_team(payload: TeamCreatePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        team = await db.create_team(user.id, payload.title, owner_first_name=user.first_name, owner_username=user.username)
+        return {"ok": True, "team": team}
+
+    @app.get("/api/teams/{team_id}")
+    async def get_team(team_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        team = await db.get_team_with_members(team_id, user.id)
+        if team["my_role"] == "owner" and team.get("invites"):
+            me = await bot.me()
+            for inv in team["invites"]:
+                inv["url"] = f"https://t.me/{me.username}?start=team_{inv['token']}"
+            team["bot_invite_url"] = f"https://t.me/botinvite/{me.username}"
+        return {"ok": True, "team": team}
+
+    @app.delete("/api/teams/{team_id}")
+    async def delete_team(team_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        await db.delete_team(team_id, user.id)
+        return {"ok": True}
+
+    @app.post("/api/teams/{team_id}/invites")
+    async def create_team_invite(team_id: str, payload: TeamInvitePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        inv = await db.create_team_invite(team_id, user.id, payload.role, ttl_hours=TEAM_INVITE_TTL_HOURS)
+        me = await bot.me()
+        inv["url"] = f"https://t.me/{me.username}?start=team_{inv['token']}"
+        inv["bot_invite_url"] = f"https://t.me/botinvite/{me.username}"
+        return {"ok": True, "invite": inv}
+
+    @app.delete("/api/teams/invites/{token}")
+    async def revoke_team_invite(token: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        await db.revoke_team_invite(token, user.id)
+        return {"ok": True}
+
+    @app.put("/api/teams/{team_id}/members/{member_id}")
+    async def update_team_member_role(team_id: str, member_id: int, payload: TeamMemberRolePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        member = await db.update_team_member_role(team_id, user.id, member_id, payload.role)
+        return {"ok": True, "member": member}
+
+    @app.delete("/api/teams/{team_id}/members/{member_id}")
+    async def remove_team_member(team_id: str, member_id: int, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        await db.remove_team_member(team_id, user.id, member_id)
+        return {"ok": True}
 
     # --- Настройки и календарь ---
 
@@ -292,17 +433,20 @@ def create_api_app(
     async def list_articles(
         limit: int = Query(default=settings.default_page_size, ge=1, le=settings.max_page_size),
         offset: int = Query(default=0, ge=0),
-        status: str = Query(default="all", pattern="^(all|draft|published|scheduled|trash)$"),
+        status: str = Query(default="all", pattern="^(all|draft|published|scheduled|in_review|trash)$"),
+        scope: str = Query(default="all", pattern="^(all|mine|team)$"),
+        team_id: str | None = Query(default=None),
         search: str = Query(default="", max_length=160),
         user: TelegramUser = Depends(current_user),
     ) -> dict[str, Any]:
-        items, total = await db.list_articles(user.id, limit=limit, offset=offset, status_filter=status, search=search)
+        items, total = await db.list_articles(user.id, limit=limit, offset=offset, status_filter=status, search=search, scope=scope, team_id=team_id)
         return {"ok": True, "items": items, "total": total, "limit": limit, "offset": offset}
 
     @app.post("/api/articles")
     async def create_article(payload: ArticleCreatePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         blocks = payload.blocks or [{"type": "heading", "level": 1, "text": payload.title, "anchor": ""}]
-        return {"ok": True, "article": await db.create_article(user.id, payload.title.strip(), blocks, payload.settings.model_dump())}
+        article = await db.create_article(user.id, payload.title.strip(), blocks, payload.settings.model_dump(), team_id=payload.team_id)
+        return {"ok": True, "article": article}
 
     @app.post("/api/articles/import")
     async def import_new_article(payload: ArticleImportNewPayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
@@ -327,11 +471,15 @@ def create_api_app(
     async def update_article(article_id: str, payload: ArticleUpdatePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         return {"ok": True, "article": await db.update_article(article_id, user.id, payload.title.strip(), payload.blocks, payload.settings.model_dump())}
 
+    @app.put("/api/articles/{article_id}/team")
+    async def set_article_team(article_id: str, payload: ArticleTeamPayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        return {"ok": True, "article": await db.assign_article_team(article_id, user.id, payload.team_id)}
+
     @app.post("/api/articles/{article_id}/import")
     async def import_into_article(article_id: str, payload: ArticleImportIntoPayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         article = await db.get_article(article_id, user.id)
         if payload.mode == "replace":
-            await db.create_revision(article_id=article_id, user_id=user.id, title=article["title"], blocks=article.get("blocks", []), settings=article.get("settings", {}), reason="before_import_replace")
+            await db.create_revision(article_id=article_id, user_id=int(article["user_id"]), title=article["title"], blocks=article.get("blocks", []), settings=article.get("settings", {}), reason="before_import_replace")
         result = parse_markup_to_blocks(payload.text, fmt=payload.format)
         merged = result.blocks if payload.mode == "replace" else [*article.get("blocks", []), *result.blocks]
         updated = await db.update_article(article_id, user.id, article["title"], merged, article.get("settings", {}))
@@ -354,6 +502,193 @@ def create_api_app(
     @app.post("/api/articles/{article_id}/duplicate")
     async def duplicate_article(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         return {"ok": True, "article": await db.duplicate_article(article_id, user.id)}
+
+    # --- Ревью и согласование ---
+
+    @app.post("/api/articles/{article_id}/review/submit")
+    async def submit_article_review(article_id: str, payload: ReviewSubmitPayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        article = await db.get_article(article_id, user.id)
+        if not article.get("team_id"):
+            raise ValidationError("Сначала привяжите статью к команде, чтобы отправить её на проверку")
+        reviewers = await db.list_team_reviewers(str(article["team_id"]), exclude_user_id=user.id)
+        target_editor = payload.editor_id
+        if target_editor is not None:
+            all_reviewers = await db.list_team_reviewers(str(article["team_id"]))
+            if target_editor not in all_reviewers:
+                raise ValidationError("Выбранный участник не является редактором или владельцем команды")
+            recipients = [target_editor] if target_editor != user.id else []
+        else:
+            recipients = reviewers
+
+        await db.update_article_review(article_id, review_status="in_review", assigned_editor_id=target_editor)
+        note_clean = payload.note.strip()
+        if note_clean:
+            await db.add_article_comment(article_id, block_index=-1, author_user_id=user.id, author_name=_display_user_name(user), text=note_clean)
+
+        msg_lines = [
+            f"<b>Статья на проверку:</b> {html.escape(article['title'])}",
+            f"Автор: {html.escape(_display_user_name(user))}",
+        ]
+        if note_clean:
+            msg_lines.append(f"\nКомментарий:\n{html.escape(note_clean)}")
+        await _notify_recipients(recipients, "\n".join(msg_lines), article_id, include_review_actions=True)
+        return {"ok": True, "article": await db.get_article(article_id, user.id, include_relations=True)}
+
+    @app.post("/api/articles/{article_id}/review/approve")
+    async def approve_article_review(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        article = await db.get_article(article_id, user.id)
+        if article["team_id"] and article["my_role"] not in {"owner", "editor"}:
+            raise ForbiddenError("Одобрить статью может редактор или владелец команды")
+        await db.update_article_review(article_id, review_status="approved", keep_assigned=True)
+        if int(article["user_id"]) != user.id:
+            await _notify_recipients(
+                [int(article["user_id"])],
+                f"<b>Статья одобрена к публикации:</b> {html.escape(article['title'])}\nПроверил: {html.escape(_display_user_name(user))}",
+                article_id,
+            )
+        return {"ok": True, "article": await db.get_article(article_id, user.id, include_relations=True)}
+
+    @app.post("/api/articles/{article_id}/review/request-changes")
+    async def request_article_changes(article_id: str, payload: ReviewChangesPayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        article = await db.get_article(article_id, user.id)
+        if article["team_id"] and article["my_role"] not in {"owner", "editor"}:
+            raise ForbiddenError("Вернуть статью на доработку может редактор или владелец команды")
+        await db.update_article_review(article_id, review_status="changes_requested", keep_assigned=True)
+        comment_text = payload.comment.strip()
+        if comment_text:
+            await db.add_article_comment(article_id, block_index=-1, author_user_id=user.id, author_name=_display_user_name(user), text=comment_text)
+        if int(article["user_id"]) != user.id:
+            lines = [
+                f"<b>Нужны правки:</b> {html.escape(article['title'])}",
+                f"Редактор: {html.escape(_display_user_name(user))}",
+            ]
+            if comment_text:
+                lines.append(f"\n{html.escape(comment_text)}")
+            await _notify_recipients([int(article["user_id"])], "\n".join(lines), article_id)
+        return {"ok": True, "article": await db.get_article(article_id, user.id, include_relations=True)}
+
+    # --- Комментарии к блокам ---
+
+    @app.get("/api/articles/{article_id}/comments")
+    async def list_comments(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        return {"ok": True, "items": await db.list_article_comments(article_id, user.id)}
+
+    @app.post("/api/articles/{article_id}/comments")
+    async def create_comment(article_id: str, payload: CommentCreatePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        article = await db.get_article(article_id, user.id)
+        comment = await db.add_article_comment(
+            article_id,
+            block_index=payload.block_index,
+            author_user_id=user.id,
+            author_name=_display_user_name(user),
+            text=payload.text,
+        )
+        recipients = await db.list_article_notify_recipients(article, exclude_user_id=user.id)
+        scope_label = f"блок #{payload.block_index + 1}" if payload.block_index >= 0 else "общий"
+        await _notify_recipients(
+            recipients,
+            f"<b>Комментарий ({scope_label}) к «{html.escape(article['title'])}»</b>\n{html.escape(comment['author_name'])}: {html.escape(comment['text'])}",
+            article_id,
+        )
+        return {"ok": True, "comment": comment}
+
+    @app.post("/api/comments/{comment_id}/resolve")
+    async def resolve_comment(comment_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        return {"ok": True, "comment": await db.toggle_comment_resolved(comment_id, user.id)}
+
+    @app.delete("/api/comments/{comment_id}")
+    async def delete_comment(comment_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        await db.delete_comment(comment_id, user.id)
+        return {"ok": True}
+
+    # --- Внешнее read-only согласование (share links) ---
+
+    @app.get("/api/articles/{article_id}/shares")
+    async def list_shares(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        items = await db.list_share_tokens(article_id, user.id)
+        return {"ok": True, "items": [_serialize_share(s) for s in items]}
+
+    @app.post("/api/articles/{article_id}/shares")
+    async def create_share(article_id: str, payload: ShareCreatePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        share = await db.create_share_token(
+            article_id,
+            user.id,
+            days=payload.days,
+            allow_comments=payload.allow_comments,
+            allow_approval=payload.allow_approval,
+        )
+        return {"ok": True, "share": _serialize_share(share)}
+
+    @app.delete("/api/shares/{token}")
+    async def revoke_share(token: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        await db.revoke_share_token(token, user.id)
+        return {"ok": True}
+
+    @app.get("/preview/{share_token}", response_class=HTMLResponse)
+    async def public_share_preview(share_token: str) -> Response:
+        if not SHARE_TOKEN_PATTERN.match(share_token):
+            raise NotFoundError("Ссылка недействительна")
+        ctx = await db.get_share_context(share_token)
+        article = ctx["article"]
+        compiled, media_lookup = await publisher.compile_for_user(int(article["user_id"]), article, target="private")
+        page_html = render_share_preview_page(
+            token=share_token,
+            article=article,
+            share=ctx["share"],
+            compiled_html=compiled.html,
+            media_lookup=media_lookup,
+            comments=ctx["comments"],
+            bot_token=settings.bot_token,
+            media_ttl_seconds=settings.media_token_ttl_seconds,
+        )
+        return HTMLResponse(
+            content=page_html,
+            headers={
+                "Content-Security-Policy": SHARE_CSP_HEADER,
+                "X-Robots-Tag": "noindex, nofollow",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.post("/api/preview/{share_token}/comment")
+    async def public_share_comment(share_token: str, payload: ClientCommentPayload) -> dict[str, Any]:
+        if not SHARE_TOKEN_PATTERN.match(share_token):
+            raise NotFoundError("Ссылка недействительна")
+        ctx = await db.get_share_context(share_token)
+        share, article = ctx["share"], ctx["article"]
+        if not share["allow_comments"]:
+            raise ForbiddenError("Комментарии по этой ссылке отключены")
+        if await db.count_share_client_comments(article["id"]) >= MAX_SHARE_CLIENT_COMMENTS:
+            raise ValidationError("Достигнут лимит клиентских комментариев к этой статье")
+        comment = await db.add_article_comment(
+            article["id"],
+            block_index=-1,
+            author_user_id=0,
+            author_name=f"{payload.name.strip()[:70]} (клиент)",
+            text=payload.text,
+            is_client=True,
+        )
+        recipients = await db.list_article_notify_recipients(article)
+        await _notify_recipients(
+            recipients,
+            f"<b>Комментарий клиента к «{html.escape(article['title'])}»</b>\n{html.escape(comment['author_name'])}: {html.escape(comment['text'])}",
+            article["id"],
+        )
+        return {"ok": True, "comment": comment}
+
+    @app.post("/api/preview/{share_token}/approve")
+    async def public_share_approve(share_token: str, payload: ClientApprovePayload) -> dict[str, Any]:
+        if not SHARE_TOKEN_PATTERN.match(share_token):
+            raise NotFoundError("Ссылка недействительна")
+        res = await db.mark_share_approved(share_token, payload.name or "Клиент")
+        article, share = res["article"], res["share"]
+        recipients = await db.list_article_notify_recipients(article)
+        await _notify_recipients(
+            recipients,
+            f"<b>Клиент согласовал статью:</b> {html.escape(article['title'])}\nПодтвердил: {html.escape(str(share.get('approved_by_name') or 'Клиент'))}",
+            article["id"],
+        )
+        return {"ok": True, "approved_at": share["approved_at"]}
 
     # --- Шаблоны и сниппеты ---
 
@@ -382,26 +717,26 @@ def create_api_app(
 
     @app.get("/api/articles/{article_id}/revisions")
     async def list_revisions(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
-        await db.get_article(article_id, user.id)
         return {"ok": True, "items": await db.list_revisions(article_id, user.id)}
 
     @app.post("/api/articles/{article_id}/revisions")
     async def create_revision(article_id: str, payload: RevisionCreatePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         article = await db.get_article(article_id, user.id)
-        rev = await db.create_revision(article_id=article_id, user_id=user.id, title=article["title"], blocks=article.get("blocks", []), settings=article.get("settings", {}), reason=payload.reason.strip() or "manual")
+        rev = await db.create_revision(article_id=article_id, user_id=int(article["user_id"]), title=article["title"], blocks=article.get("blocks", []), settings=article.get("settings", {}), reason=payload.reason.strip() or "manual")
         return {"ok": True, "revision": rev}
 
     @app.post("/api/articles/{article_id}/revisions/{revision_id}/restore")
     async def restore_revision(article_id: str, revision_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         current = await db.get_article(article_id, user.id)
         rev = await db.get_revision(revision_id, article_id, user.id)
-        await db.create_revision(article_id=article_id, user_id=user.id, title=current["title"], blocks=current.get("blocks", []), settings=current.get("settings", {}), reason="before_restore")
+        await db.create_revision(article_id=article_id, user_id=int(current["user_id"]), title=current["title"], blocks=current.get("blocks", []), settings=current.get("settings", {}), reason="before_restore")
         return {"ok": True, "article": await db.update_article(article_id, user.id, rev["title"], rev["blocks"], rev["settings"])}
 
     # --- Компиляция, превью, публикации ---
 
     @app.post("/api/articles/{article_id}/compile")
     async def compile_article(article_id: str, payload: CompilePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        article = await db.get_article(article_id, user.id)
         ch_title, ch_username = "", ""
         channels = await db.list_channels(user.id)
         if payload.channel_id:
@@ -412,7 +747,7 @@ def create_api_app(
             ch_title, ch_username = channels[0]["title"], channels[0].get("username", "")
 
         compiled, _ = await publisher.compile_for_user(
-            user.id, await db.get_article(article_id, user.id), target=payload.target, channel_title=ch_title, channel_username=ch_username,
+            int(article["user_id"]), article, target=payload.target, channel_title=ch_title, channel_username=ch_username,
         )
         return {"ok": True, "html": compiled.html, "plain_text_len": compiled.plain_text_len, "block_count": compiled.block_count, "media_count": len(compiled.media_refs), "warnings": compiled.warnings}
 
@@ -424,6 +759,9 @@ def create_api_app(
     @app.post("/api/articles/{article_id}/publish")
     async def publish_article(article_id: str, payload: PublishPayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         article = await db.get_article(article_id, user.id, include_relations=True)
+        if article["team_id"] and article["my_role"] == "author":
+            raise ForbiddenError("В команде публиковать в канал могут только редактор или владелец — отправьте статью на проверку")
+
         if payload.mode == "new":
             if not payload.channel_id:
                 raise ValidationError("Выберите канал для публикации")
@@ -445,9 +783,7 @@ def create_api_app(
         if not editable:
             raise ValidationError("Нет активных редактируемых публикаций")
         if len(editable) > UPDATE_ALL_SYNC_THRESHOLD:
-            task = asyncio.create_task(publisher.update_many_publications(user.id, article, editable, send_report=True))
-            _BACKGROUND_TASKS.add(task)
-            task.add_done_callback(_BACKGROUND_TASKS.discard)
+            _track_task(publisher.update_many_publications(user.id, article, editable, send_report=True))
             return {"ok": True, "status": "queued", "queued_count": len(editable), "article": article}
 
         outcomes, errors = await publisher.update_many_publications(user.id, article, editable, send_report=False)
@@ -467,12 +803,14 @@ def create_api_app(
     @app.post("/api/articles/{article_id}/schedule")
     async def schedule_article(article_id: str, payload: ScheduleCreatePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         article = await db.get_article(article_id, user.id)
+        if article["team_id"] and article["my_role"] == "author":
+            raise ForbiddenError("В команде планировать выход могут только редактор или владелец")
         dt = payload.scheduled_for if payload.scheduled_for.tzinfo else payload.scheduled_for.replace(tzinfo=timezone.utc)
         scheduled_utc = dt.astimezone(timezone.utc)
         if scheduled_utc <= datetime.now(timezone.utc):
             raise ValidationError("Выберите время публикации в будущем")
         channel_title, channel_username = await publisher.verify_channel_access(user.id, payload.channel_id)
-        await publisher.compile_for_user(user.id, article, target=("private" if payload.delivery_mode == "forward" else "channel"), channel_title=channel_title, channel_username=channel_username)
+        await publisher.compile_for_user(int(article["user_id"]), article, target=("private" if payload.delivery_mode == "forward" else "channel"), channel_title=channel_title, channel_username=channel_username)
         scheduled = await db.create_scheduled_post(article_id=article_id, user_id=user.id, channel_id=payload.channel_id, channel_title=channel_title, scheduled_for=scheduled_utc, disable_notification=payload.disable_notification, protect_content=payload.protect_content, delivery_mode=payload.delivery_mode)
         return {"ok": True, "scheduled": scheduled, "article": await db.get_article(article_id, user.id, include_relations=True)}
 

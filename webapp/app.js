@@ -1,4 +1,4 @@
-/** Главный контроллер Articler (v18: интерактивные виджеты, аналитика кликов, календарь, настройки, touch DnD, обложки). */
+/** Главный контроллер Articler (v20: команды, ревью, комментарии по блокам, share-согласование, deep-link ?open=). */
 
 import { api } from "./api.js?v=13";
 import {
@@ -28,18 +28,25 @@ const MAX_UNDO = 40;
 const MAX_QUIZ_OPTIONS = 4;
 const DESKTOP_PLATFORMS = new Set(["tdesktop", "macos", "web", "weba", "webk", "unigram"]);
 const WEEKDAYS_RU = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+const OPEN_ID_RE = /^[0-9a-f]{32}$/i;
+const OPEN_HASH_RE = /^#open_([0-9a-f]{32})$/i;
+const OPEN_START_PARAM_RE = /^open_([0-9a-f]{32})$/i;
 
 const MEDIA_ACCEPT = { photo: "image/jpeg,image/png,image/webp", video: "video/mp4,video/webm", animation: "image/gif,video/mp4", audio: "audio/mpeg,audio/ogg,audio/mp4,audio/x-wav", document: "application/pdf,application/zip,text/plain" };
 const MEDIA_LABELS = { photo: "Загрузить фото", video: "Загрузить видео", animation: "Загрузить GIF", audio: "Загрузить аудио", document: "Загрузить файл" };
 const REV_REASONS = { manual: "Вручную", publish: "Перед публикацией", update: "Перед обновлением поста", before_import_replace: "Перед заменой импортом", before_restore: "Перед откатом версии", before_snippet_propagate: "Перед массовой заменой сниппета" };
 const WIDGET_KIND_LABELS = { bookmark: "В закладки", quiz: "Мини-квиз", cta: "Лид-кнопка", callback: "Callback-кнопка" };
+const REVIEW_LABELS = { draft: "Черновик", in_review: "На проверке", changes_requested: "Нужны правки", approved: "Согласовано" };
+const ROLE_LABELS = { owner: "Владелец", editor: "Редактор", author: "Автор" };
 
 const nowDate = new Date();
 const state = {
   user: null,
   userSettings: { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", variables: {} },
-  limits: { max_chars: 32768, fold_chars: 8000, max_blocks: 500, max_media: 50, max_upload_size_mb: 20, max_import_chars: 200000, trash_retention_days: 30 },
+  limits: { max_chars: 32768, fold_chars: 8000, max_blocks: 500, max_media: 50, max_upload_size_mb: 20, max_import_chars: 200000, trash_retention_days: 30, max_comment_chars: 1000 },
   articles: [], articlesFilter: "all", articlesSearch: "", channels: [], media: [], snippets: [],
+  teams: [], activeTeamId: "", activeTeamDetail: null,
+  activeComments: [], activeShares: [],
   activeArticle: null, activeTab: "articles", dirty: false, editVersion: 0, savedVersion: 0,
   savePromise: null, lastCompiledHtml: "", saveTimer: null, searchTimer: null, toastTimer: null,
   importTarget: "new", importFormat: "auto", importMode: "append", deliveryMode: "direct",
@@ -51,16 +58,19 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const els = {
   app: $("app"), saveStatus: $("save-status"), btnUndo: $("btn-undo"), btnRedo: $("btn-redo"),
+  btnOpenComments: $("btn-open-comments"), btnOpenShare: $("btn-open-share"),
   btnOpenAnalytics: $("btn-open-analytics"), btnOpenRevisions: $("btn-open-revisions"),
   btnHeaderUpdatePost: $("btn-header-update-post"), btnSaveNow: $("btn-save-now"),
   usagePill: $("usage-pill"), usageRail: $("usage-rail"), usageBarFill: $("usage-bar-fill"),
   themeToggle: $("theme-toggle"), tabs: $("tabs"),
   views: { articles: $("view-articles"), editor: $("view-editor"), preview: $("view-preview"), publish: $("view-publish"), media: $("view-media") },
   articlesFilters: $("articles-filters"), articlesSearch: $("articles-search"), articlesList: $("articles-list"),
-  btnOpenCalendar: $("btn-open-calendar"), btnOpenSettings: $("btn-open-settings"),
+  btnOpenTeams: $("btn-open-teams"), btnOpenCalendar: $("btn-open-calendar"), btnOpenSettings: $("btn-open-settings"),
   btnOpenTemplatesList: $("btn-open-templates-list"), btnOpenImportList: $("btn-open-import-list"),
   btnCreateArticle: $("btn-create-article"), offlineBanner: $("offline-banner"),
-  articleTitle: $("article-title"), settingRtl: $("setting-rtl"), settingSkipEntities: $("setting-skip-entities"),
+  articleTitle: $("article-title"), articleTeamSelect: $("article-team-select"),
+  articleReviewBadge: $("article-review-badge"), articleReviewActions: $("article-review-actions"),
+  settingRtl: $("setting-rtl"), settingSkipEntities: $("setting-skip-entities"),
   blocksContainer: $("blocks-container"), blockPalette: $("block-palette"),
   mobileAddBlockBar: $("mobile-add-block-bar"), btnOpenAddBlock: $("btn-open-add-block"),
   addBlockModal: $("add-block-modal"), btnCloseAddBlock: $("btn-close-add-block"), addBlockGrid: $("add-block-grid"),
@@ -70,6 +80,7 @@ const els = {
   btnRefreshPreview: $("btn-refresh-preview"), previewMetrics: $("preview-metrics"),
   previewWarnings: $("preview-warnings"), previewSurface: $("preview-surface"),
   compiledHtmlView: $("compiled-html-view"), btnCopyHtml: $("btn-copy-html"),
+  publishAuthorNotice: $("publish-author-notice"),
   btnSendPreview: $("btn-send-preview"), publishChannelsEmpty: $("publish-channels-empty"),
   publishChannelSelect: $("publish-channel-select"), deliveryModeGroup: $("delivery-mode-group"),
   deliveryModeHint: $("delivery-mode-hint"), optSilent: $("opt-silent"), optProtect: $("opt-protect"),
@@ -78,6 +89,18 @@ const els = {
   publicationsList: $("publications-list"), scheduledList: $("scheduled-list"),
   connectChannelInput: $("connect-channel-input"), btnConnectChannel: $("btn-connect-channel"),
   channelsList: $("channels-list"), mediaFileInput: $("media-file-input"), mediaList: $("media-list"),
+  teamsModal: $("teams-modal"), btnCloseTeams: $("btn-close-teams"),
+  teamCreateName: $("team-create-name"), btnCreateTeam: $("btn-create-team"), teamsList: $("teams-list"),
+  teamDetailPanel: $("team-detail-panel"), teamDetailTitle: $("team-detail-title"), teamDetailRole: $("team-detail-role"),
+  btnDeleteTeam: $("btn-delete-team"), teamMembersList: $("team-members-list"),
+  teamInvitePanel: $("team-invite-panel"), teamInviteRole: $("team-invite-role"),
+  btnCreateInvite: $("btn-create-invite"), teamInvitesList: $("team-invites-list"), teamBotinviteHint: $("team-botinvite-hint"),
+  commentsModal: $("comments-modal"), btnCloseComments: $("btn-close-comments"),
+  commentsList: $("comments-list"), commentBlockSelect: $("comment-block-select"),
+  commentTextarea: $("comment-textarea"), btnSubmitComment: $("btn-submit-comment"),
+  shareModal: $("share-modal"), btnCloseShare: $("btn-close-share"),
+  shareDaysInput: $("share-days-input"), shareAllowComments: $("share-allow-comments"),
+  shareAllowApproval: $("share-allow-approval"), btnCreateShare: $("btn-create-share"), sharesList: $("shares-list"),
   analyticsModal: $("analytics-modal"), btnCloseAnalytics: $("btn-close-analytics"),
   btnRefreshAnalytics: $("btn-refresh-analytics"), analyticsSummary: $("analytics-summary"), analyticsWidgets: $("analytics-widgets"),
   calendarModal: $("calendar-modal"), btnCloseCalendar: $("btn-close-calendar"),
@@ -135,11 +158,40 @@ function initTheme() {
   tg?.onEvent?.("themeChanged", () => { try { if (!localStorage.getItem(THEME_KEY) && tg?.colorScheme) applyTheme(tg.colorScheme); } catch {} });
 }
 
+function consumeRequestedArticleId() {
+  let articleId = "";
+  try {
+    const url = new URL(window.location.href);
+    const fromQuery = (url.searchParams.get("open") || "").trim();
+    if (OPEN_ID_RE.test(fromQuery)) {
+      articleId = fromQuery.toLowerCase();
+      url.searchParams.delete("open");
+      window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    } else if (OPEN_HASH_RE.test(url.hash)) {
+      articleId = url.hash.slice(6).toLowerCase();
+      window.history.replaceState(null, "", url.pathname + url.search);
+    }
+  } catch {}
+  if (!articleId) {
+    const startParam = String(tg?.initDataUnsafe?.start_param || "").trim();
+    const match = OPEN_START_PARAM_RE.exec(startParam);
+    if (match) articleId = match[1].toLowerCase();
+  }
+  return articleId;
+}
+
+async function copyToClipboard(text, okMsg = "Скопировано") {
+  try { await navigator.clipboard.writeText(text); showToast(okMsg); }
+  catch { showToast("Не удалось скопировать", true); }
+}
+
 const haptic = (type = "light") => { try { tg?.HapticFeedback?.impactOccurred?.(type); } catch {} };
 const setStatus = (t) => { els.saveStatus.textContent = t; };
 const activeTz = () => state.userSettings?.timezone || "UTC";
 const countPlain = (html) => String(html ?? "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").length;
 const isModalOpen = (el) => el && !el.classList.contains("hidden");
+const isTeamAuthor = (article = state.activeArticle) => Boolean(article?.team_id && article?.my_role === "author");
+const canReviewOrShare = (article = state.activeArticle) => !article?.team_id || article?.my_role === "owner" || article?.my_role === "editor";
 
 function fmtDate(iso) {
   if (!iso) return "";
@@ -174,7 +226,12 @@ function showToast(message, isError = false) {
 }
 
 function syncBodyModalState() {
-  const anyOpen = [els.analyticsModal, els.addBlockModal, els.calendarModal, els.settingsModal, els.importModal, els.revisionsModal, els.coverModal, els.templatesModal, els.snippetEditModal].some(isModalOpen);
+  const anyOpen = [
+    els.teamsModal, els.commentsModal, els.shareModal,
+    els.analyticsModal, els.addBlockModal, els.calendarModal,
+    els.settingsModal, els.importModal, els.revisionsModal,
+    els.coverModal, els.templatesModal, els.snippetEditModal,
+  ].some(isModalOpen);
   document.body.classList.toggle("modal-open", anyOpen);
 }
 function syncSegmented(groupEl, attr, val) {
@@ -230,10 +287,15 @@ const getEditablePubs = () => (state.activeArticle?.publications || []).filter((
 function syncHeaderControls() {
   const isOpen = state.activeTab !== "articles" && Boolean(state.activeArticle);
   const showMobileBar = state.activeTab === "editor" && Boolean(state.activeArticle);
-  [els.tabs, els.btnSaveNow, els.usagePill, els.usageRail, els.saveStatus, els.btnUndo, els.btnRedo, els.btnOpenAnalytics, els.btnOpenRevisions].forEach((el) => el.classList.toggle("hidden", !isOpen));
+  [els.tabs, els.btnSaveNow, els.usagePill, els.usageRail, els.saveStatus, els.btnUndo, els.btnRedo, els.btnOpenComments, els.btnOpenAnalytics, els.btnOpenRevisions].forEach((el) => el.classList.toggle("hidden", !isOpen));
+  els.btnOpenShare.classList.toggle("hidden", !isOpen || !canReviewOrShare());
+  if (isOpen) {
+    const openCnt = Number(state.activeArticle?.comments_open_count || 0);
+    els.btnOpenComments.textContent = openCnt > 0 ? `Комментарии (${openCnt})` : "Комментарии";
+  }
   els.mobileAddBlockBar.classList.toggle("hidden", !showMobileBar);
   els.app.classList.toggle("has-mobile-add-bar", showMobileBar);
-  const pubs = isOpen ? getEditablePubs() : [];
+  const pubs = isOpen && !isTeamAuthor() ? getEditablePubs() : [];
   els.btnHeaderUpdatePost.classList.toggle("hidden", pubs.length === 0);
   els.btnHeaderUpdatePost.textContent = pubs.length > 1 ? "Обновить посты" : "Обновить пост";
 }
@@ -254,6 +316,288 @@ function switchView(viewName) {
   if (viewName === "preview") refreshPreview();
   else if (viewName === "publish") renderPublishView();
   else if (viewName === "media") renderMediaLibrary();
+}
+
+/* --- Ревью-панель в шапке редактора (Трек 3) --- */
+function renderReviewBar() {
+  const a = state.activeArticle;
+  if (!a) return;
+  els.articleTeamSelect.innerHTML = "";
+  const personalOpt = document.createElement("option");
+  personalOpt.value = ""; personalOpt.textContent = "Личная статья";
+  els.articleTeamSelect.appendChild(personalOpt);
+  for (const t of state.teams) {
+    const o = document.createElement("option"); o.value = t.id;
+    o.textContent = `${t.title} (${ROLE_LABELS[t.my_role] || t.my_role})`;
+    els.articleTeamSelect.appendChild(o);
+  }
+  els.articleTeamSelect.value = a.team_id || "";
+  const canMoveTeam = a.user_id === state.user?.id || a.my_role === "owner";
+  els.articleTeamSelect.disabled = !canMoveTeam;
+
+  const status = a.review_status || "draft";
+  els.articleReviewBadge.className = `review-badge review-badge--${status}`;
+  els.articleReviewBadge.textContent = REVIEW_LABELS[status] || status;
+
+  els.articleReviewActions.innerHTML = "";
+  if (!a.team_id) return;
+
+  if (status !== "in_review") {
+    els.articleReviewActions.appendChild(makeBtn("На проверку", "btn btn--secondary btn--sm", async () => {
+      if (!(await saveActiveArticle({ silent: true }))) return;
+      const note = prompt("Комментарий для редактора (необязательно):", "");
+      if (note === null) return;
+      try {
+        const res = await api.submitReview(a.id, { note: note.trim() });
+        mergeArticleMetadata(res.article); renderReviewBar(); showToast("Отправлено на проверку");
+      } catch (e) { showToast(e.message, true); }
+    }));
+  }
+
+  if (canReviewOrShare(a)) {
+    if (status !== "approved") {
+      els.articleReviewActions.appendChild(makeBtn("Одобрить", "btn btn--primary btn--sm", async () => {
+        if (!(await saveActiveArticle({ silent: true }))) return;
+        try {
+          const res = await api.approveReview(a.id);
+          mergeArticleMetadata(res.article); renderReviewBar(); showToast("Статья одобрена");
+        } catch (e) { showToast(e.message, true); }
+      }));
+    }
+    if (status === "in_review" || status === "approved") {
+      els.articleReviewActions.appendChild(makeBtn("На доработку", "btn btn--danger btn--sm", async () => {
+        const comment = prompt("Что нужно поправить? (необязательно)", "");
+        if (comment === null) return;
+        try {
+          const res = await api.requestReviewChanges(a.id, comment.trim());
+          mergeArticleMetadata(res.article); renderReviewBar(); showToast("Возвращено на доработку");
+        } catch (e) { showToast(e.message, true); }
+      }));
+    }
+  }
+}
+
+/* --- Команды и роли --- */
+async function openTeamsModal() {
+  closeEmojiPicker();
+  els.teamsModal.classList.remove("hidden");
+  syncBodyModalState();
+  await loadTeamsList();
+}
+function closeTeamsModal() { els.teamsModal.classList.add("hidden"); syncBodyModalState(); }
+
+async function loadTeamsList() {
+  try {
+    state.teams = (await api.listTeams()).items || [];
+    if (state.activeArticle) renderReviewBar();
+  } catch (e) { showToast(e.message, true); }
+  els.teamsList.innerHTML = "";
+  if (!state.teams.length) {
+    const p = document.createElement("p"); p.className = "section-hint"; p.style.padding = "12px 0";
+    p.textContent = "Команд пока нет. Создайте первую выше.";
+    els.teamsList.appendChild(p);
+    els.teamDetailPanel.classList.add("hidden");
+    return;
+  }
+  if (!state.teams.some((t) => t.id === state.activeTeamId)) state.activeTeamId = state.teams[0].id;
+  for (const t of state.teams) {
+    const btn = document.createElement("button"); btn.type = "button";
+    btn.className = `team-item${t.id === state.activeTeamId ? " active" : ""}`;
+    const title = document.createElement("span"); title.className = "team-item__title"; title.textContent = t.title;
+    const meta = document.createElement("span"); meta.className = "team-item__meta";
+    meta.textContent = `${ROLE_LABELS[t.my_role] || t.my_role} · Участников: ${t.members_count}`;
+    btn.append(title, meta);
+    btn.addEventListener("click", () => { state.activeTeamId = t.id; loadTeamsList(); });
+    els.teamsList.appendChild(btn);
+  }
+  await loadTeamDetail(state.activeTeamId);
+}
+
+async function loadTeamDetail(teamId) {
+  if (!teamId) { els.teamDetailPanel.classList.add("hidden"); return; }
+  try {
+    const { team } = await api.getTeam(teamId);
+    state.activeTeamDetail = team;
+    els.teamDetailPanel.classList.remove("hidden");
+    els.teamDetailTitle.textContent = team.title;
+    els.teamDetailRole.textContent = `Ваша роль: ${ROLE_LABELS[team.my_role] || team.my_role}`;
+    const isOwner = team.my_role === "owner";
+    els.btnDeleteTeam.classList.toggle("hidden", !isOwner);
+    els.teamInvitePanel.classList.toggle("hidden", !isOwner);
+
+    els.teamMembersList.innerHTML = "";
+    for (const m of team.members || []) {
+      const row = document.createElement("div"); row.className = "list-row";
+      const main = document.createElement("div"); main.className = "list-row__main";
+      const title = document.createElement("span"); title.className = "list-row__title";
+      title.textContent = m.first_name || (m.username ? `@${m.username}` : `ID ${m.user_id}`);
+      const meta = document.createElement("span"); meta.className = "list-row__meta";
+      meta.textContent = `${ROLE_LABELS[m.role] || m.role}${m.username ? ` · @${m.username}` : ""} · ID ${m.user_id}`;
+      main.append(title, meta);
+
+      const acts = document.createElement("div"); acts.className = "list-row__actions";
+      if (isOwner && m.role !== "owner") {
+        const sel = makeSelect([{ value: "author", label: "Автор" }, { value: "editor", label: "Редактор" }], m.role, async (nextRole) => {
+          try { await api.updateTeamMemberRole(team.id, m.user_id, nextRole); showToast("Роль обновлена"); await loadTeamDetail(team.id); }
+          catch (e) { showToast(e.message, true); await loadTeamDetail(team.id); }
+        });
+        sel.style.width = "auto"; sel.style.padding = "5px 8px"; sel.style.fontSize = "13px";
+        acts.appendChild(sel);
+        acts.appendChild(makeBtn("Убрать", "btn btn--danger btn--sm", async () => {
+          if (!confirm(`Удалить ${title.textContent} из команды?`)) return;
+          try { await api.removeTeamMember(team.id, m.user_id); showToast("Удалён"); await loadTeamsList(); }
+          catch (e) { showToast(e.message, true); }
+        }));
+      } else if (!isOwner && m.user_id === state.user?.id) {
+        acts.appendChild(makeBtn("Выйти", "btn btn--danger btn--sm", async () => {
+          if (!confirm(`Покинуть команду «${team.title}»?`)) return;
+          try { await api.removeTeamMember(team.id, m.user_id); state.activeTeamId = ""; showToast("Вы покинули команду"); await loadTeamsList(); reloadArticlesList(); }
+          catch (e) { showToast(e.message, true); }
+        }));
+      }
+      row.append(main, acts);
+      els.teamMembersList.appendChild(row);
+    }
+
+    if (isOwner) {
+      els.teamInvitesList.innerHTML = "";
+      const invites = team.invites || [];
+      if (!invites.length) {
+        const p = document.createElement("p"); p.className = "section-hint"; p.style.margin = "8px 0 0";
+        p.textContent = "Активных ссылок-приглашений нет.";
+        els.teamInvitesList.appendChild(p);
+      } else {
+        for (const inv of invites) {
+          const row = document.createElement("div"); row.className = "list-row";
+          const main = document.createElement("div"); main.className = "list-row__main";
+          const t = document.createElement("span"); t.className = "list-row__title";
+          t.textContent = `Роль: ${ROLE_LABELS[inv.role] || inv.role} · до ${fmtDate(inv.expires_at)}`;
+          const u = document.createElement("span"); u.className = "share-row__url"; u.textContent = inv.url || inv.token;
+          main.append(t, u);
+          const acts = document.createElement("div"); acts.className = "list-row__actions";
+          if (inv.url) acts.appendChild(makeBtn("Копировать", "btn btn--secondary btn--sm", () => copyToClipboard(inv.url, "Ссылка скопирована")));
+          acts.appendChild(makeBtn("Отозвать", "btn btn--danger btn--sm", async () => {
+            try { await api.revokeTeamInvite(inv.token); showToast("Отозвано"); await loadTeamDetail(team.id); }
+            catch (e) { showToast(e.message, true); }
+          }));
+          row.append(main, acts);
+          els.teamInvitesList.appendChild(row);
+        }
+      }
+      els.teamBotinviteHint.textContent = team.bot_invite_url
+        ? `Чтобы дать коллегам право получать уведомления от бота вручную (Bot API 10.5): ${team.bot_invite_url}`
+        : "";
+    }
+  } catch (e) { showToast(e.message, true); }
+}
+
+/* --- Комментарии к блокам --- */
+function syncCommentBlockSelect(selectedIndex = -1) {
+  els.commentBlockSelect.innerHTML = "";
+  const gen = document.createElement("option"); gen.value = "-1"; gen.textContent = "Общий комментарий к статье";
+  els.commentBlockSelect.appendChild(gen);
+  const blocks = state.activeArticle?.blocks || [];
+  blocks.forEach((b, idx) => {
+    const o = document.createElement("option"); o.value = String(idx);
+    o.textContent = `Блок #${idx + 1} · ${getBlockTitle(b)}`;
+    els.commentBlockSelect.appendChild(o);
+  });
+  els.commentBlockSelect.value = String(selectedIndex >= -1 && selectedIndex < blocks.length ? selectedIndex : -1);
+}
+
+async function openCommentsModal(blockIndex = -1) {
+  if (!state.activeArticle) return;
+  closeEmojiPicker();
+  syncCommentBlockSelect(blockIndex);
+  els.commentsModal.classList.remove("hidden");
+  syncBodyModalState();
+  await loadAndRenderComments();
+}
+function closeCommentsModal() { els.commentsModal.classList.add("hidden"); syncBodyModalState(); }
+
+async function loadAndRenderComments() {
+  if (!state.activeArticle) return;
+  try {
+    state.activeComments = (await api.listComments(state.activeArticle.id)).items || [];
+    state.activeArticle.comments_open_count = state.activeComments.filter((c) => !c.is_resolved).length;
+    syncHeaderControls();
+  } catch (e) { showToast(e.message, true); }
+
+  els.commentsList.innerHTML = "";
+  if (!state.activeComments.length) {
+    const p = document.createElement("p"); p.className = "section-hint"; p.style.padding = "10px 0"; p.style.marginBottom = "0";
+    p.textContent = "Комментариев пока нет.";
+    els.commentsList.appendChild(p);
+    return;
+  }
+
+  for (const c of state.activeComments) {
+    const row = document.createElement("div");
+    row.className = `comment-row${c.is_resolved ? " is-resolved" : ""}${c.is_client ? " comment-row--client" : ""}`;
+    const head = document.createElement("div"); head.className = "comment-row__head";
+    const meta = document.createElement("span"); meta.className = "comment-row__meta";
+    const scope = c.block_index >= 0 ? `Блок #${c.block_index + 1}` : "Общий";
+    meta.textContent = `${c.author_name} · ${scope} · ${fmtDate(c.created_at)}${c.is_resolved ? " · Решено" : ""}`;
+
+    const acts = document.createElement("div"); acts.className = "list-row__actions";
+    const canManage = c.author_user_id === state.user?.id || canReviewOrShare();
+    if (canManage) {
+      acts.appendChild(makeBtn(c.is_resolved ? "Открыть" : "Решено", "btn btn--ghost btn--sm", async () => {
+        try { await api.toggleCommentResolved(c.id); await loadAndRenderComments(); }
+        catch (e) { showToast(e.message, true); }
+      }));
+      acts.appendChild(makeBtn("✕", "icon-btn icon-btn--danger", async () => {
+        try { await api.deleteComment(c.id); await loadAndRenderComments(); }
+        catch (e) { showToast(e.message, true); }
+      }));
+    }
+    head.append(meta, acts);
+    const body = document.createElement("div"); body.className = "comment-row__text"; body.textContent = c.text;
+    row.append(head, body);
+    els.commentsList.appendChild(row);
+  }
+}
+
+/* --- Внешнее согласование (Share Links) --- */
+async function openShareModal() {
+  if (!state.activeArticle) return;
+  closeEmojiPicker();
+  els.shareModal.classList.remove("hidden");
+  syncBodyModalState();
+  await loadAndRenderShares();
+}
+function closeShareModal() { els.shareModal.classList.add("hidden"); syncBodyModalState(); }
+
+async function loadAndRenderShares() {
+  if (!state.activeArticle) return;
+  try { state.activeShares = (await api.listShares(state.activeArticle.id)).items || []; }
+  catch (e) { showToast(e.message, true); }
+
+  els.sharesList.innerHTML = "";
+  if (!state.activeShares.length) {
+    const p = document.createElement("p"); p.className = "section-hint"; p.style.padding = "10px 0"; p.style.marginBottom = "0";
+    p.textContent = "Активных ссылок согласования нет.";
+    els.sharesList.appendChild(p);
+    return;
+  }
+  for (const s of state.activeShares) {
+    const row = document.createElement("div"); row.className = "list-row";
+    const main = document.createElement("div"); main.className = "list-row__main";
+    const t = document.createElement("span"); t.className = "list-row__title";
+    t.textContent = s.approved_at ? `✓ Согласовано (${s.approved_by_name || "Клиент"}) · до ${fmtDate(s.expires_at)}` : `Действует до ${fmtDate(s.expires_at)}`;
+    const u = document.createElement("span"); u.className = "share-row__url"; u.textContent = s.url;
+    main.append(t, u);
+    const acts = document.createElement("div"); acts.className = "list-row__actions";
+    acts.append(
+      makeBtn("Копировать", "btn btn--secondary btn--sm", () => copyToClipboard(s.url, "Ссылка скопирована")),
+      makeBtn("Отозвать", "btn btn--danger btn--sm", async () => {
+        try { await api.revokeShare(s.token); showToast("Ссылка отозвана"); await loadAndRenderShares(); }
+        catch (e) { showToast(e.message, true); }
+      })
+    );
+    row.append(main, acts);
+    els.sharesList.appendChild(row);
+  }
 }
 
 /* --- Аналитика статьи --- */
@@ -462,7 +806,11 @@ function scheduleAutosave() {
 }
 function mergeArticleMetadata(article) {
   if (!state.activeArticle || state.activeArticle.id !== article.id) return;
-  for (const k of ["updated_at", "published_channel_id", "published_message_id", "published_at", "publications_count", "scheduled_count", "has_unpublished_changes"]) {
+  for (const k of [
+    "updated_at", "published_channel_id", "published_message_id", "published_at",
+    "publications_count", "scheduled_count", "has_unpublished_changes",
+    "team_id", "team_title", "review_status", "assigned_editor_id", "my_role", "comments_open_count",
+  ]) {
     if (article[k] !== undefined) state.activeArticle[k] = article[k];
   }
   if (Array.isArray(article.publications)) state.activeArticle.publications = article.publications;
@@ -511,8 +859,12 @@ async function openArticle(id) {
     els.articleTitle.value = state.activeArticle.title;
     els.settingRtl.checked = Boolean(state.activeArticle.settings.is_rtl);
     els.settingSkipEntities.checked = Boolean(state.activeArticle.settings.skip_entity_detection);
-    setStatus("Сохранено"); renderBlocks(); updateUsagePill(); renderOfflineBanner(readOfflineDraft(id)); switchView("editor");
-  } catch (e) { showToast(e.message, true); }
+    setStatus("Сохранено"); renderReviewBar(); renderBlocks(); updateUsagePill(); renderOfflineBanner(readOfflineDraft(id)); switchView("editor");
+    return true;
+  } catch (e) {
+    showToast(e.message, true);
+    return false;
+  }
 }
 async function createArticleWithPayload(title, blocks) {
   haptic("medium");
@@ -542,8 +894,10 @@ function renderArticlesList() {
     if (isTrash) { st.className = "article-row__status"; st.textContent = `В корзине (${fmtDate(article.deleted_at)})`; }
     else if (article.has_unpublished_changes) { st.className = "article-row__status article-row__status--dirty"; st.textContent = "Есть неопубликованные правки"; }
     else if (article.publications_count > 0 || article.published_message_id) { st.className = "article-row__status article-row__status--published"; st.textContent = article.publications_count > 1 ? `Опубликовано (${article.publications_count})` : "Опубликовано"; }
-    else { st.className = "article-row__status"; st.textContent = "Черновик"; }
+    else { st.className = "article-row__status"; st.textContent = REVIEW_LABELS[article.review_status] || "Черновик"; }
     meta.appendChild(st);
+    if (article.team_title) { const tm = document.createElement("span"); tm.textContent = `Команда: ${article.team_title}`; meta.appendChild(tm); }
+    if (article.comments_open_count > 0) { const cm = document.createElement("span"); cm.textContent = `Правки: ${article.comments_open_count}`; meta.appendChild(cm); }
     if (!isTrash && article.scheduled_count > 0) { const s = document.createElement("span"); s.textContent = `Запланировано: ${article.scheduled_count}`; meta.appendChild(s); }
     const bc = document.createElement("span"); bc.textContent = `Блоков: ${(article.blocks || []).length}`;
     const cc = document.createElement("span"); cc.textContent = `${countArticleChars(article).toLocaleString("ru-RU")} / ${state.limits.max_chars.toLocaleString("ru-RU")}`;
@@ -683,7 +1037,7 @@ async function openRevisionsModal() {
         try {
           const r = await api.restoreRevision(state.activeArticle.id, rev.id);
           closeRevisionsModal(); state.activeArticle = r.article; state.editVersion = 0; state.savedVersion = 0; state.dirty = false;
-          clearOfflineDraft(state.activeArticle.id); els.articleTitle.value = state.activeArticle.title; renderBlocks(); updateUsagePill(); showToast("Версия восстановлена");
+          clearOfflineDraft(state.activeArticle.id); els.articleTitle.value = state.activeArticle.title; renderReviewBar(); renderBlocks(); updateUsagePill(); showToast("Версия восстановлена");
         } catch (e) { showToast(e.message, true); }
       }));
       els.revisionsList.appendChild(row);
@@ -713,7 +1067,7 @@ async function submitImport() {
       pushUndoSnapshot();
       const r = await api.importIntoArticle(state.activeArticle.id, { text: raw, format: state.importFormat, mode: state.importMode });
       state.activeArticle = r.article; state.editVersion = 0; state.savedVersion = 0; state.dirty = false;
-      clearOfflineDraft(state.activeArticle.id); renderBlocks(); updateUsagePill(); setStatus("Сохранено"); closeImportModal(); switchView("editor");
+      clearOfflineDraft(state.activeArticle.id); renderReviewBar(); renderBlocks(); updateUsagePill(); setStatus("Сохранено"); closeImportModal(); switchView("editor");
       showToast(`Импортировано блоков: ${r.imported_count} (${r.detected_format})`);
     } else {
       const r = await api.importNewArticle({ text: raw, format: state.importFormat, title: els.importTitleInput.value.trim() });
@@ -913,7 +1267,7 @@ function renderBlockBody(block, bodyEl) {
         makeField("Сообщение в ЛС читателю (необязательно)", makePlainTextarea(block.dm_text, "Если заполнить, бот отправит этот текст в личный чат (сработает и для новых читателей через start-ссылку).", (v) => (block.dm_text = v)))
       );
     } else if (wk === "quiz") {
-      bodyEl.appendChild(makeField("Вопрос над кнопками (необязательно)", makeFormattedField(block.question, "Какой вариант выберете?", (v) => (block.question = v), { singleLine: true })));
+      bodyEl.append(makeField("Вопрос над кнопками (необязательно)", makeFormattedField(block.question, "Какой вариант выберете?", (v) => (block.question = v), { singleLine: true })));
       block.options = Array.isArray(block.options) ? block.options : [];
       block.options.forEach((opt, oIdx) => {
         const sub = document.createElement("div"); sub.className = "sub-block";
@@ -957,6 +1311,8 @@ function renderBlocks() {
     const head = document.createElement("div"); head.className = "block-row__head";
     const ctrls = document.createElement("div"); ctrls.className = "block-row__controls";
     if (isTextBlock(block.type)) { const em = makeBtn("Эмодзи", "icon-btn", toggleEmojiPicker); em.addEventListener("mousedown", (e) => e.preventDefault()); ctrls.appendChild(em); }
+    const cmt = makeBtn("Коммент.", "icon-btn block-comment-badge", () => openCommentsModal(index));
+    cmt.title = "Комментарии к этому блоку";
     const snip = makeBtn("⊞", "icon-btn", () => saveSnippetFromBlock(block)); snip.title = "Сохранить блок как сниппет";
     const dup = makeBtn("⧉", "icon-btn", () => {
       pushUndoSnapshot();
@@ -966,7 +1322,7 @@ function renderBlocks() {
       scheduleAutosave(); renderBlocks(); showToast("Блок продублирован");
     }); dup.title = "Дублировать блок";
     ctrls.append(
-      snip, dup,
+      cmt, snip, dup,
       makeBtn("↑", "icon-btn", () => { if (index === 0) return; pushUndoSnapshot(); [blocks[index - 1], blocks[index]] = [blocks[index], blocks[index - 1]]; scheduleAutosave(); renderBlocks(); }),
       makeBtn("↓", "icon-btn", () => { if (index >= blocks.length - 1) return; pushUndoSnapshot(); [blocks[index + 1], blocks[index]] = [blocks[index], blocks[index + 1]]; scheduleAutosave(); renderBlocks(); }),
       makeBtn("✕", "icon-btn icon-btn--danger", () => { pushUndoSnapshot(); blocks.splice(index, 1); scheduleAutosave(); renderBlocks(); })
@@ -1038,12 +1394,17 @@ async function updateAllEditablePosts() {
   finally { els.btnHeaderUpdatePost.disabled = false; els.btnPublishUpdateAll.disabled = false; }
 }
 function renderPublishView() {
+  const authorRestricted = isTeamAuthor();
+  els.publishAuthorNotice.classList.toggle("hidden", !authorRestricted);
+  els.btnPublishNew.disabled = authorRestricted;
+  els.btnScheduleSubmit.disabled = authorRestricted;
+
   els.scheduleTzHint.textContent = activeTz();
   els.publishChannelsEmpty.classList.toggle("hidden", state.channels.length > 0);
   els.publishChannelSelect.innerHTML = "";
   for (const ch of state.channels) { const o = document.createElement("option"); o.value = ch.chat_id; o.textContent = ch.username ? `${ch.title} (@${ch.username})` : `${ch.title} (${ch.chat_id})`; els.publishChannelSelect.appendChild(o); }
   const pubs = state.activeArticle?.publications || [];
-  els.btnPublishUpdateAll.classList.toggle("hidden", getEditablePubs().length < 2);
+  els.btnPublishUpdateAll.classList.toggle("hidden", authorRestricted || getEditablePubs().length < 2);
   els.publicationsList.innerHTML = "";
   if (!pubs.length) { const p = document.createElement("p"); p.className = "section-hint"; p.style.paddingTop = "10px"; p.textContent = "Статья ещё не публиковалась."; els.publicationsList.appendChild(p); }
   else for (const pub of pubs) {
@@ -1053,8 +1414,8 @@ function renderPublishView() {
     const m = document.createElement("span"); m.className = "list-row__meta"; m.textContent = `#${pub.message_id} · ${pub.delivery_mode === "forward" ? "Пересылка" : "Прямая"}${pub.status === "deleted_remote" ? " · Удалён в канале" : ""} · ${fmtDate(pub.last_edited_at)}`;
     main.append(t, m);
     const acts = document.createElement("div"); acts.className = "list-row__actions";
-    if (pub.status === "active" && pub.delivery_mode === "direct") acts.appendChild(makeBtn("Обновить", "btn btn--secondary btn--sm", async () => { if (!(await saveActiveArticle({ silent: true }))) return; try { const r = await api.publishArticle(state.activeArticle.id, { mode: "update", publication_id: pub.id }); mergeArticleMetadata(r.article); renderPublishView(); showToast(r.status === "unchanged" ? "Изменений нет" : "Пост обновлён"); } catch (e) { showToast(e.message, true); try { mergeArticleMetadata((await api.getArticle(state.activeArticle.id)).article); renderPublishView(); } catch {} } }));
-    acts.appendChild(makeBtn("Отвязать", "btn btn--danger btn--sm", async () => { try { await api.unlinkPublication(pub.id); mergeArticleMetadata((await api.getArticle(state.activeArticle.id)).article); renderPublishView(); showToast("Отвязано"); } catch (e) { showToast(e.message, true); } }));
+    if (!authorRestricted && pub.status === "active" && pub.delivery_mode === "direct") acts.appendChild(makeBtn("Обновить", "btn btn--secondary btn--sm", async () => { if (!(await saveActiveArticle({ silent: true }))) return; try { const r = await api.publishArticle(state.activeArticle.id, { mode: "update", publication_id: pub.id }); mergeArticleMetadata(r.article); renderPublishView(); showToast(r.status === "unchanged" ? "Изменений нет" : "Пост обновлён"); } catch (e) { showToast(e.message, true); try { mergeArticleMetadata((await api.getArticle(state.activeArticle.id)).article); renderPublishView(); } catch {} } }));
+    if (!authorRestricted) acts.appendChild(makeBtn("Отвязать", "btn btn--danger btn--sm", async () => { try { await api.unlinkPublication(pub.id); mergeArticleMetadata((await api.getArticle(state.activeArticle.id)).article); renderPublishView(); showToast("Отвязано"); } catch (e) { showToast(e.message, true); } }));
     row.append(main, acts); els.publicationsList.appendChild(row);
   }
   const sch = state.activeArticle?.scheduled_posts || [];
@@ -1102,6 +1463,82 @@ function bindEvents() {
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") flushDirtyOnReconnect(); });
 
   els.btnCreateArticle.addEventListener("click", createNewArticle);
+  els.btnOpenTeams.addEventListener("click", openTeamsModal);
+  els.btnCloseTeams.addEventListener("click", closeTeamsModal);
+  els.btnCreateTeam.addEventListener("click", async () => {
+    const title = els.teamCreateName.value.trim();
+    if (!title) return;
+    els.btnCreateTeam.disabled = true;
+    try {
+      const res = await api.createTeam(title);
+      els.teamCreateName.value = "";
+      state.activeTeamId = res.team.id;
+      showToast("Команда создана");
+      await loadTeamsList();
+    } catch (e) { showToast(e.message, true); } finally { els.btnCreateTeam.disabled = false; }
+  });
+  els.btnDeleteTeam.addEventListener("click", async () => {
+    const t = state.activeTeamDetail;
+    if (!t || !confirm(`Удалить команду «${t.title}»? Статьи сохранятся как личные.`)) return;
+    try {
+      await api.deleteTeam(t.id);
+      state.activeTeamId = ""; state.activeTeamDetail = null;
+      showToast("Команда удалена");
+      await loadTeamsList(); reloadArticlesList();
+    } catch (e) { showToast(e.message, true); }
+  });
+  els.btnCreateInvite.addEventListener("click", async () => {
+    if (!state.activeTeamDetail) return;
+    els.btnCreateInvite.disabled = true;
+    try {
+      const res = await api.createTeamInvite(state.activeTeamDetail.id, els.teamInviteRole.value);
+      await copyToClipboard(res.invite.url, "Ссылка создана и скопирована");
+      await loadTeamDetail(state.activeTeamDetail.id);
+    } catch (e) { showToast(e.message, true); } finally { els.btnCreateInvite.disabled = false; }
+  });
+
+  els.articleTeamSelect.addEventListener("change", async () => {
+    if (!state.activeArticle) return;
+    const nextTeamId = els.articleTeamSelect.value || null;
+    try {
+      const res = await api.setArticleTeam(state.activeArticle.id, nextTeamId);
+      mergeArticleMetadata(res.article); renderReviewBar();
+      showToast(nextTeamId ? "Статья привязана к команде" : "Статья переведена в личные");
+    } catch (e) { showToast(e.message, true); renderReviewBar(); }
+  });
+
+  els.btnOpenComments.addEventListener("click", () => openCommentsModal(-1));
+  els.btnCloseComments.addEventListener("click", closeCommentsModal);
+  els.btnSubmitComment.addEventListener("click", async () => {
+    if (!state.activeArticle) return;
+    const text = els.commentTextarea.value.trim();
+    if (!text) return;
+    els.btnSubmitComment.disabled = true;
+    try {
+      await api.createComment(state.activeArticle.id, { block_index: Number(els.commentBlockSelect.value), text });
+      els.commentTextarea.value = "";
+      await loadAndRenderComments();
+      showToast("Комментарий добавлен");
+    } catch (e) { showToast(e.message, true); } finally { els.btnSubmitComment.disabled = false; }
+  });
+
+  els.btnOpenShare.addEventListener("click", openShareModal);
+  els.btnCloseShare.addEventListener("click", closeShareModal);
+  els.btnCreateShare.addEventListener("click", async () => {
+    if (!state.activeArticle || !(await saveActiveArticle({ silent: true }))) return;
+    els.btnCreateShare.disabled = true;
+    try {
+      const days = Math.max(1, Math.min(30, Number(els.shareDaysInput.value) || 7));
+      const res = await api.createShare(state.activeArticle.id, {
+        days,
+        allow_comments: els.shareAllowComments.checked,
+        allow_approval: els.shareAllowApproval.checked,
+      });
+      await copyToClipboard(res.share.url, "Ссылка согласования скопирована");
+      await loadAndRenderShares();
+    } catch (e) { showToast(e.message, true); } finally { els.btnCreateShare.disabled = false; }
+  });
+
   els.btnOpenCalendar.addEventListener("click", openCalendarModal);
   els.btnCloseCalendar.addEventListener("click", closeCalendarModal);
   els.btnCalPrev.addEventListener("click", () => { state.calMonth -= 1; if (state.calMonth < 0) { state.calMonth = 11; state.calYear -= 1; } loadAndRenderCalendar(); });
@@ -1182,8 +1619,20 @@ function bindEvents() {
     } catch (e) { showToast(e.message, true); } finally { els.btnSaveSnippetEdit.disabled = false; }
   });
 
-  [[els.analyticsModal, "analytics", closeAnalyticsModal], [els.calendarModal, "calendar", closeCalendarModal], [els.settingsModal, "settings", closeSettingsModal], [els.addBlockModal, "add-block", closeAddBlockModal], [els.importModal, "import", closeImportModal], [els.revisionsModal, "revisions", closeRevisionsModal], [els.coverModal, "cover", closeCoverModal], [els.templatesModal, "templates", closeTemplatesModal], [els.snippetEditModal, "snippet-edit", closeSnippetEditModal]]
-    .forEach(([el, k, fn]) => el.addEventListener("click", (e) => { if (e.target.dataset?.closeModal === k) fn(); }));
+  [
+    [els.teamsModal, "teams", closeTeamsModal],
+    [els.commentsModal, "comments", closeCommentsModal],
+    [els.shareModal, "share", closeShareModal],
+    [els.analyticsModal, "analytics", closeAnalyticsModal],
+    [els.calendarModal, "calendar", closeCalendarModal],
+    [els.settingsModal, "settings", closeSettingsModal],
+    [els.addBlockModal, "add-block", closeAddBlockModal],
+    [els.importModal, "import", closeImportModal],
+    [els.revisionsModal, "revisions", closeRevisionsModal],
+    [els.coverModal, "cover", closeCoverModal],
+    [els.templatesModal, "templates", closeTemplatesModal],
+    [els.snippetEditModal, "snippet-edit", closeSnippetEditModal],
+  ].forEach(([el, k, fn]) => el.addEventListener("click", (e) => { if (e.target.dataset?.closeModal === k) fn(); }));
 
   els.articlesFilters.addEventListener("click", (e) => {
     const b = e.target.closest(".filter-tab"); if (!b) return; state.articlesFilter = b.dataset.status;
@@ -1218,6 +1667,9 @@ function bindEvents() {
       if (isModalOpen(els.snippetEditModal)) closeSnippetEditModal();
       else if (isModalOpen(els.templatesModal)) closeTemplatesModal();
       else if (isModalOpen(els.coverModal)) closeCoverModal();
+      else if (isModalOpen(els.shareModal)) closeShareModal();
+      else if (isModalOpen(els.commentsModal)) closeCommentsModal();
+      else if (isModalOpen(els.teamsModal)) closeTeamsModal();
       else if (isModalOpen(els.analyticsModal)) closeAnalyticsModal();
       else if (isModalOpen(els.revisionsModal)) closeRevisionsModal();
       else if (isModalOpen(els.addBlockModal)) closeAddBlockModal();
@@ -1236,7 +1688,7 @@ function bindEvents() {
   els.settingRtl.addEventListener("change", () => { if (state.activeArticle) { state.activeArticle.settings.is_rtl = els.settingRtl.checked; scheduleAutosave(); } });
   els.settingSkipEntities.addEventListener("change", () => { if (state.activeArticle) { state.activeArticle.settings.skip_entity_detection = els.settingSkipEntities.checked; scheduleAutosave(); } });
   els.btnRefreshPreview.addEventListener("click", refreshPreview);
-  els.btnCopyHtml.addEventListener("click", async () => { if (!state.lastCompiledHtml) return; try { await navigator.clipboard.writeText(state.lastCompiledHtml); showToast("Скопировано"); } catch { showToast("Не удалось скопировать", true); } });
+  els.btnCopyHtml.addEventListener("click", () => { if (state.lastCompiledHtml) copyToClipboard(state.lastCompiledHtml); });
   els.btnSendPreview.addEventListener("click", async () => {
     if (!state.activeArticle || !(await saveActiveArticle({ silent: true }))) return; els.btnSendPreview.disabled = true;
     try { await api.sendPreview(state.activeArticle.id); haptic("medium"); showToast("Превью отправлено"); } catch (e) { showToast(e.message, true); } finally { els.btnSendPreview.disabled = false; }
@@ -1278,6 +1730,9 @@ function bindEvents() {
       if (isModalOpen(els.snippetEditModal)) { closeSnippetEditModal(); return; }
       if (isModalOpen(els.templatesModal)) { closeTemplatesModal(); return; }
       if (isModalOpen(els.coverModal)) { closeCoverModal(); return; }
+      if (isModalOpen(els.shareModal)) { closeShareModal(); return; }
+      if (isModalOpen(els.commentsModal)) { closeCommentsModal(); return; }
+      if (isModalOpen(els.teamsModal)) { closeTeamsModal(); return; }
       if (isModalOpen(els.analyticsModal)) { closeAnalyticsModal(); return; }
       if (isModalOpen(els.revisionsModal)) { closeRevisionsModal(); return; }
       if (isModalOpen(els.addBlockModal)) { closeAddBlockModal(); return; }
@@ -1305,18 +1760,26 @@ async function bootstrap() {
   }
   renderPalette(); bindEvents();
   try {
-    const [meRes, articlesRes, channelsRes, mediaRes, emojiRes, snipRes] = await Promise.all([
+    const [meRes, articlesRes, channelsRes, mediaRes, emojiRes, snipRes, teamsRes] = await Promise.all([
       api.getMe(), api.listArticles({ status: state.articlesFilter, search: state.articlesSearch }),
       api.listChannels(), api.listMedia(),
       api.listEmojiPacks().catch(() => ({ items: [] })),
       api.listSnippets().catch(() => ({ items: [] })),
+      api.listTeams().catch(() => ({ items: [] })),
     ]);
     state.user = meRes.user; state.limits = meRes.limits;
     if (meRes.settings?.timezone) state.userSettings = meRes.settings;
     els.scheduleTzHint.textContent = activeTz();
     state.articles = articlesRes.items; state.channels = channelsRes.items; state.media = mediaRes.items;
-    setEmojiPacks(emojiRes.items || []); state.snippets = snipRes.items || [];
-    renderArticlesList(); updateUsagePill(); switchView("articles");
+    setEmojiPacks(emojiRes.items || []); state.snippets = snipRes.items || []; state.teams = teamsRes.items || [];
+    renderArticlesList(); updateUsagePill();
+    const requestedArticleId = consumeRequestedArticleId();
+    if (requestedArticleId) {
+      const opened = await openArticle(requestedArticleId);
+      if (!opened) switchView("articles");
+    } else {
+      switchView("articles");
+    }
   } catch (err) {
     els.saveStatus.classList.remove("hidden"); setStatus("Нет доступа"); showToast(err.message, true);
     els.articlesList.innerHTML = "";

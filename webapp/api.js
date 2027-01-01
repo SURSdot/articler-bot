@@ -1,4 +1,4 @@
-/** Обёртка над fetch для общения с API с заголовком X-Telegram-Init-Data. */
+/** Обёртка над fetch для общения с API (команды, ревью, комментарии, share-ссылки, статьи, медиа). */
 
 const tg = window.Telegram?.WebApp;
 
@@ -39,9 +39,28 @@ export const api = {
     return request(`/api/calendar?${params.toString()}`);
   },
   listBookmarks: () => request("/api/bookmarks"),
-  listArticles: ({ limit = 50, offset = 0, status = "all", search = "" } = {}) => {
-    const params = new URLSearchParams({ limit: String(limit), offset: String(offset), status });
+
+  // Команды и роли (Трек 3)
+  listTeams: () => request("/api/teams"),
+  createTeam: (title) => request("/api/teams", { method: "POST", body: JSON.stringify({ title }) }),
+  getTeam: (teamId) => request(`/api/teams/${encodeURIComponent(teamId)}`),
+  deleteTeam: (teamId) => request(`/api/teams/${encodeURIComponent(teamId)}`, { method: "DELETE" }),
+  createTeamInvite: (teamId, role = "author") =>
+    request(`/api/teams/${encodeURIComponent(teamId)}/invites`, { method: "POST", body: JSON.stringify({ role }) }),
+  revokeTeamInvite: (token) => request(`/api/teams/invites/${encodeURIComponent(token)}`, { method: "DELETE" }),
+  updateTeamMemberRole: (teamId, memberId, role) =>
+    request(`/api/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(memberId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ role }),
+    }),
+  removeTeamMember: (teamId, memberId) =>
+    request(`/api/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(memberId)}`, { method: "DELETE" }),
+
+  // Статьи, ревью, комментарии, share-превью
+  listArticles: ({ limit = 50, offset = 0, status = "all", search = "", scope = "all", teamId = "" } = {}) => {
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset), status, scope });
     if (search.trim()) params.set("search", search.trim());
+    if (teamId) params.set("team_id", teamId);
     return request(`/api/articles?${params.toString()}`);
   },
   createArticle: (data) => request("/api/articles", { method: "POST", body: JSON.stringify(data) }),
@@ -52,6 +71,32 @@ export const api = {
   getArticleAnalytics: (id) => request(`/api/articles/${encodeURIComponent(id)}/analytics`),
   updateArticle: (id, data) =>
     request(`/api/articles/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(data) }),
+  setArticleTeam: (id, teamId) =>
+    request(`/api/articles/${encodeURIComponent(id)}/team`, {
+      method: "PUT",
+      body: JSON.stringify({ team_id: teamId || null }),
+    }),
+  submitReview: (id, payload = {}) =>
+    request(`/api/articles/${encodeURIComponent(id)}/review/submit`, { method: "POST", body: JSON.stringify(payload) }),
+  approveReview: (id) =>
+    request(`/api/articles/${encodeURIComponent(id)}/review/approve`, { method: "POST" }),
+  requestReviewChanges: (id, comment = "") =>
+    request(`/api/articles/${encodeURIComponent(id)}/review/request-changes`, {
+      method: "POST",
+      body: JSON.stringify({ comment }),
+    }),
+  listComments: (id) => request(`/api/articles/${encodeURIComponent(id)}/comments`),
+  createComment: (id, payload) =>
+    request(`/api/articles/${encodeURIComponent(id)}/comments`, { method: "POST", body: JSON.stringify(payload) }),
+  toggleCommentResolved: (commentId) =>
+    request(`/api/comments/${encodeURIComponent(commentId)}/resolve`, { method: "POST" }),
+  deleteComment: (commentId) =>
+    request(`/api/comments/${encodeURIComponent(commentId)}`, { method: "DELETE" }),
+  listShares: (id) => request(`/api/articles/${encodeURIComponent(id)}/shares`),
+  createShare: (id, payload) =>
+    request(`/api/articles/${encodeURIComponent(id)}/shares`, { method: "POST", body: JSON.stringify(payload) }),
+  revokeShare: (token) => request(`/api/shares/${encodeURIComponent(token)}`, { method: "DELETE" }),
+
   deleteArticle: (id) => request(`/api/articles/${encodeURIComponent(id)}`, { method: "DELETE" }),
   restoreArticle: (id) => request(`/api/articles/${encodeURIComponent(id)}/restore`, { method: "POST" }),
   deleteArticlePermanent: (id) =>

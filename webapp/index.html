@@ -23,7 +23,7 @@
     <link rel="preconnect" href="https://fonts.cdnfonts.com" crossorigin />
     <link href="https://fonts.cdnfonts.com/css/akrobat" rel="stylesheet" />
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="styles.css?v=18" />
+    <link rel="stylesheet" href="styles.css?v=19" />
   </head>
   <body>
     <div id="app" class="studio">
@@ -39,6 +39,8 @@
             <span id="usage-pill" class="usage-meter hidden">0 / 32 768</span>
             <button id="btn-undo" class="icon-btn hidden" type="button" title="Отменить (Ctrl+Z)" aria-label="Отменить" disabled>↶</button>
             <button id="btn-redo" class="icon-btn hidden" type="button" title="Повторить (Ctrl+Shift+Z)" aria-label="Повторить" disabled>↷</button>
+            <button id="btn-open-comments" class="btn btn--ghost btn--sm hidden" type="button">Комментарии</button>
+            <button id="btn-open-share" class="btn btn--ghost btn--sm hidden" type="button">Поделиться</button>
             <button id="btn-open-analytics" class="btn btn--ghost btn--sm hidden" type="button">Аналитика</button>
             <button id="btn-open-revisions" class="btn btn--ghost btn--sm hidden" type="button">Версии</button>
             <button id="btn-header-update-post" class="btn btn--secondary btn--sm hidden" type="button">Обновить пост</button>
@@ -66,9 +68,10 @@
             <div class="page-head">
               <div>
                 <h1 class="page-title">Статьи</h1>
-                <p class="page-lead">Черновики, календарь выпусков, опубликованные посты и корзина.</p>
+                <p class="page-lead">Черновики, командное ревью, календарь выпусков, опубликованные посты и корзина.</p>
               </div>
               <div class="head-actions">
+                <button id="btn-open-teams" class="btn btn--secondary" type="button">Команды</button>
                 <button id="btn-open-calendar" class="btn btn--secondary" type="button">Календарь</button>
                 <button id="btn-open-settings" class="btn btn--secondary" type="button">Настройки</button>
                 <button id="btn-open-templates-list" class="btn btn--secondary" type="button">Шаблоны</button>
@@ -81,6 +84,7 @@
               <div id="articles-filters" class="filter-tabs" role="tablist" aria-label="Фильтр статей">
                 <button class="filter-tab active" data-status="all" type="button" role="tab" aria-selected="true">Все</button>
                 <button class="filter-tab" data-status="draft" type="button" role="tab" aria-selected="false">Черновики</button>
+                <button class="filter-tab" data-status="in_review" type="button" role="tab" aria-selected="false">На проверке</button>
                 <button class="filter-tab" data-status="published" type="button" role="tab" aria-selected="false">Опубликованные</button>
                 <button class="filter-tab" data-status="scheduled" type="button" role="tab" aria-selected="false">Отложенные</button>
                 <button class="filter-tab" data-status="trash" type="button" role="tab" aria-selected="false">Корзина</button>
@@ -98,6 +102,13 @@
                 <section class="title-block">
                   <label class="field__label" for="article-title">Название черновика</label>
                   <input id="article-title" class="input-display" type="text" maxlength="160" placeholder="Введите название статьи" />
+                  <div class="review-bar">
+                    <div class="review-bar__left">
+                      <select id="article-team-select" class="input team-select" aria-label="Команда статьи"></select>
+                      <span id="article-review-badge" class="review-badge">Черновик</span>
+                    </div>
+                    <div id="article-review-actions" class="review-bar__actions"></div>
+                  </div>
                   <div class="options-row">
                     <label class="check-option"><input id="setting-rtl" type="checkbox" /><span>Направление справа налево (RTL)</span></label>
                     <label class="check-option"><input id="setting-skip-entities" type="checkbox" /><span>Отключить автоопределение ссылок</span></label>
@@ -159,6 +170,8 @@
                 <p class="page-lead">Отправьте превью, опубликуйте сразу или запланируйте выпуск в один или несколько каналов.</p>
               </div>
             </div>
+
+            <div id="publish-author-notice" class="notice notice--warn hidden">В команде публиковать и планировать посты могут только редактор или владелец. Отправьте статью на проверку в шапке редактора.</div>
 
             <section class="sheet-section">
               <h2 class="section-heading">Проверка в личном чате</h2>
@@ -232,7 +245,7 @@
                 <input id="media-file-input" type="file" hidden accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,audio/mpeg,audio/ogg,audio/mp4,application/pdf,application/zip,text/plain" />
               </label>
             </div>
-            <p class="section-hint">Любое фото, видео, GIF, аудио или файл, отправленные боту в чат, также попадают сюда.</p>
+            <p class="section-hint">Любое фото, видео, GIF, аудио или бинарный файл, отправленные боту в чат, попадают сюда.</p>
             <div id="media-list" class="media-grid"></div>
           </main>
         </div>
@@ -252,6 +265,98 @@
             <button id="btn-close-add-block" class="icon-btn" type="button" aria-label="Закрыть выбор блока">✕</button>
           </div>
           <div id="add-block-grid" class="add-block-grid"></div>
+        </div>
+      </div>
+
+      <!-- Команды и роли -->
+      <div id="teams-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="teams-modal-title">
+        <div class="modal__backdrop" data-close-modal="teams"></div>
+        <div class="modal__panel modal__panel--wide">
+          <div class="modal__head">
+            <div>
+              <h2 id="teams-modal-title" class="modal__title">Команды редакции</h2>
+              <p class="modal__subtitle">Приглашайте авторов и редакторов по одноразовым ссылкам с назначением ролей.</p>
+            </div>
+            <button id="btn-close-teams" class="icon-btn" type="button" aria-label="Закрыть команды">✕</button>
+          </div>
+          <div class="inline-form">
+            <input id="team-create-name" class="input" type="text" maxlength="120" placeholder="Название новой команды" />
+            <button id="btn-create-team" class="btn btn--primary" type="button">Создать</button>
+          </div>
+          <div class="team-layout">
+            <div id="teams-list" class="team-list"></div>
+            <div id="team-detail-panel" class="team-detail hidden">
+              <div class="section-bar" style="margin-bottom:8px;">
+                <div>
+                  <h3 id="team-detail-title" class="section-heading" style="margin-bottom:2px;">Команда</h3>
+                  <span id="team-detail-role" class="list-row__meta">Роль</span>
+                </div>
+                <button id="btn-delete-team" class="btn btn--danger btn--sm hidden" type="button">Удалить команду</button>
+              </div>
+              <div id="team-members-list" class="list-rows" style="margin-top:0;"></div>
+              <div id="team-invite-panel" class="team-invite-panel hidden">
+                <span class="field__label">Создать ссылку-приглашение (действует 72 часа)</span>
+                <div class="inline-form">
+                  <select id="team-invite-role" class="input">
+                    <option value="author">Автор (свои статьи + отправка на проверку)</option>
+                    <option value="editor">Редактор (все статьи, одобрение, публикация)</option>
+                  </select>
+                  <button id="btn-create-invite" class="btn btn--secondary" type="button">Создать ссылку</button>
+                </div>
+                <div id="team-invites-list" class="list-rows"></div>
+                <p id="team-botinvite-hint" class="section-hint" style="margin-top:10px;margin-bottom:0;"></p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Комментарии к блокам -->
+      <div id="comments-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="comments-modal-title">
+        <div class="modal__backdrop" data-close-modal="comments"></div>
+        <div class="modal__panel">
+          <div class="modal__head">
+            <div>
+              <h2 id="comments-modal-title" class="modal__title">Комментарии и правки</h2>
+              <p class="modal__subtitle">Внутренние обсуждения по блокам и отзывы клиентов со ссылок согласования.</p>
+            </div>
+            <button id="btn-close-comments" class="icon-btn" type="button" aria-label="Закрыть комментарии">✕</button>
+          </div>
+          <div id="comments-list" class="list-rows" style="margin-top:0;"></div>
+          <div class="field-group" style="margin-bottom:0;">
+            <label class="field__label" for="comment-block-select">Привязка к блоку</label>
+            <select id="comment-block-select" class="input" style="margin-bottom:8px;"></select>
+            <textarea id="comment-textarea" class="textarea" maxlength="1000" placeholder="Оставьте комментарий или опишите нужную правку…"></textarea>
+            <div class="actions-row" style="margin-top:10px;">
+              <button id="btn-submit-comment" class="btn btn--primary btn--sm" type="button">Отправить комментарий</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Внешнее read-only согласование -->
+      <div id="share-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+        <div class="modal__backdrop" data-close-modal="share"></div>
+        <div class="modal__panel">
+          <div class="modal__head">
+            <div>
+              <h2 id="share-modal-title" class="modal__title">Внешнее согласование</h2>
+              <p class="modal__subtitle">Read-only веб-страница для заказчика без аккаунта в Telegram.</p>
+            </div>
+            <button id="btn-close-share" class="icon-btn" type="button" aria-label="Закрыть согласование">✕</button>
+          </div>
+          <div class="row-2">
+            <div class="field-group">
+              <label class="field__label" for="share-days-input">Срок действия (дней, 1–30)</label>
+              <input id="share-days-input" class="input" type="number" min="1" max="30" value="7" />
+            </div>
+            <div class="options-row" style="align-self:end;margin-top:0;margin-bottom:12px;">
+              <label class="check-option"><input id="share-allow-comments" type="checkbox" checked /><span>Комментарии</span></label>
+              <label class="check-option"><input id="share-allow-approval" type="checkbox" checked /><span>Согласование</span></label>
+            </div>
+          </div>
+          <button id="btn-create-share" class="btn btn--primary" type="button" style="align-self:flex-start;">Создать ссылку</button>
+          <div id="shares-list" class="list-rows" style="margin-top:4px;"></div>
         </div>
       </div>
 
@@ -488,6 +593,6 @@
       <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
     </div>
 
-    <script type="module" src="app.js?v=18"></script>
+    <script type="module" src="app.js?v=20"></script>
   </body>
 </html>

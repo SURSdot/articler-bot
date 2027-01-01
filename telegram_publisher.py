@@ -1,4 +1,4 @@
-"""Публикация, отправка закладок читателям, переменные {{var}}, InputMediaAnimation и защита от 429."""
+"""Публикация, отправка закладок, поддержка командных статей (media_owner_id), переменные и защита от 429."""
 
 import asyncio
 import hashlib
@@ -20,6 +20,7 @@ from aiogram.types import (
     InputMediaVideo,
     InputRichMessage,
     InputRichMessageMedia,
+    InlineKeyboardMarkup,
     Message,
 )
 
@@ -100,7 +101,7 @@ def _build_resolved_variables(
 
 
 class TelegramPublisher:
-    """Управляет компиляцией, превью, публикацией, закладками читателей и обновлением постов."""
+    """Управляет компиляцией, превью, публикацией, закладками читателей и уведомлениями команды."""
 
     def __init__(self, bot: Bot, db: Database, storage: MediaStorage, settings: Settings) -> None:
         self._bot = bot
@@ -138,7 +139,7 @@ class TelegramPublisher:
 
     async def compile_for_user(
         self,
-        user_id: int,
+        owner_user_id: int,
         article: dict[str, Any],
         *,
         target: str,
@@ -146,8 +147,8 @@ class TelegramPublisher:
         channel_username: str = "",
     ) -> tuple[CompiledArticle, dict[str, dict[str, Any]]]:
         blocks = article.get("blocks", [])
-        media_lookup = await self._db.get_media_by_ids(collect_media_ids(blocks), user_id)
-        user_settings = await self._db.get_user_settings(user_id)
+        media_lookup = await self._db.get_media_by_ids(collect_media_ids(blocks), owner_user_id)
+        user_settings = await self._db.get_user_settings(owner_user_id)
         variables = _build_resolved_variables(
             user_settings=user_settings,
             article_title=str(article.get("title") or ""),
@@ -203,12 +204,13 @@ class TelegramPublisher:
             raise ForbiddenError("Выдайте боту право «Редактирование сообщений» в канале")
         return chat.title or str(channel_id), chat.username or ""
 
-    async def send_preview(self, user_id: int, article: dict[str, Any]) -> Message:
-        compiled, media_lookup = await self.compile_for_user(user_id, article, target="private")
+    async def send_preview(self, recipient_user_id: int, article: dict[str, Any]) -> Message:
+        owner_id = int(article["user_id"])
+        compiled, media_lookup = await self.compile_for_user(owner_id, article, target="private")
         rich_msg = await self._to_input_rich_message(compiled, media_lookup, article.get("settings", {}))
         try:
             return await _call_with_retry_after(
-                lambda: self._bot.send_rich_message(chat_id=user_id, rich_message=rich_msg, disable_notification=False)
+                lambda: self._bot.send_rich_message(chat_id=recipient_user_id, rich_message=rich_msg, disable_notification=False)
             )
         except TelegramAPIError as exc:
             raise TelegramPublishError(f"Telegram отклонил превью: {exc.message}") from exc
@@ -227,15 +229,16 @@ class TelegramPublisher:
         )
 
     async def publish_to_channel(
-        self, user_id: int, article: dict[str, Any], channel_id: int, *,
+        self, actor_user_id: int, article: dict[str, Any], channel_id: int, *,
         disable_notification: bool = False, protect_content: bool = False,
         delivery_mode: str = "direct", save_revision: bool = True,
     ) -> dict[str, Any]:
         if delivery_mode not in {"direct", "forward"}:
             raise ValidationError("Недопустимый режим доставки")
-        channel_title, channel_username = await self.verify_channel_access(user_id, channel_id)
+        channel_title, channel_username = await self.verify_channel_access(actor_user_id, channel_id)
+        owner_id = int(article["user_id"])
         compiled, media_lookup = await self.compile_for_user(
-            user_id,
+            owner_id,
             article,
             target=("private" if delivery_mode == "forward" else "channel"),
             channel_title=channel_title,
@@ -248,11 +251,11 @@ class TelegramPublisher:
         try:
             if delivery_mode == "forward":
                 preview_msg = await _call_with_retry_after(
-                    lambda: self._bot.send_rich_message(chat_id=user_id, rich_message=rich_msg, disable_notification=True)
+                    lambda: self._bot.send_rich_message(chat_id=actor_user_id, rich_message=rich_msg, disable_notification=True)
                 )
                 sent = await _call_with_retry_after(
                     lambda: self._bot.forward_message(
-                        chat_id=channel_id, from_chat_id=user_id, message_id=preview_msg.message_id,
+                        chat_id=channel_id, from_chat_id=actor_user_id, message_id=preview_msg.message_id,
                         disable_notification=disable_notification, protect_content=protect_content,
                     )
                 )
@@ -268,26 +271,27 @@ class TelegramPublisher:
 
         if save_revision:
             await self._db.create_revision(
-                article_id=article["id"], user_id=user_id, title=article["title"],
+                article_id=article["id"], user_id=owner_id, title=article["title"],
                 blocks=article.get("blocks", []), settings=article_settings, reason="publish",
             )
         publication = await self._db.record_publication(
-            article_id=article["id"], user_id=user_id, channel_id=channel_id, message_id=sent.message_id,
+            article_id=article["id"], user_id=owner_id, channel_id=channel_id, message_id=sent.message_id,
             channel_title=channel_title, channel_username=channel_username,
             delivery_mode=delivery_mode, content_hash=content_hash,
         )
         return {"status": "published", "message_id": sent.message_id, "publication": publication}
 
     async def update_publication(
-        self, user_id: int, article: dict[str, Any], publication: dict[str, Any], *, save_revision: bool = True
+        self, actor_user_id: int, article: dict[str, Any], publication: dict[str, Any], *, save_revision: bool = True
     ) -> dict[str, Any]:
         if publication.get("delivery_mode") == "forward":
             raise ValidationError("Пересланный пост нельзя отредактировать в канале — опубликуйте новую версию.")
         channel_id, message_id = int(publication["channel_id"]), int(publication["message_id"])
-        channel_title, channel_username = await self.verify_channel_access(user_id, channel_id, require_edit=True)
+        channel_title, channel_username = await self.verify_channel_access(actor_user_id, channel_id, require_edit=True)
 
+        owner_id = int(article["user_id"])
         compiled, media_lookup = await self.compile_for_user(
-            user_id, article, target="channel", channel_title=channel_title, channel_username=channel_username,
+            owner_id, article, target="channel", channel_title=channel_title, channel_username=channel_username,
         )
         article_settings = article.get("settings", {})
         new_hash = compute_content_hash(compiled, media_lookup, article_settings)
@@ -302,9 +306,9 @@ class TelegramPublisher:
         except TelegramBadRequest as exc:
             lower = exc.message.lower()
             if "message is not modified" in lower:
-                return {"status": "unchanged", "message_id": message_id, "publication": await self._db.mark_publication_edited(publication["id"], user_id, new_hash)}
+                return {"status": "unchanged", "message_id": message_id, "publication": await self._db.mark_publication_edited(publication["id"], actor_user_id, new_hash)}
             if "message to edit not found" in lower or "message_id_invalid" in lower:
-                await self._db.mark_publication_status(publication["id"], user_id, "deleted_remote")
+                await self._db.mark_publication_status(publication["id"], actor_user_id, "deleted_remote")
                 raise TelegramPublishError("Пост удалён в канале. Отвяжите публикацию или отправьте статью заново.") from exc
             raise TelegramPublishError(f"Не удалось обновить пост: {exc.message}") from exc
         except TelegramAPIError as exc:
@@ -312,19 +316,19 @@ class TelegramPublisher:
 
         if save_revision:
             await self._db.create_revision(
-                article_id=article["id"], user_id=user_id, title=article["title"],
+                article_id=article["id"], user_id=owner_id, title=article["title"],
                 blocks=article.get("blocks", []), settings=article_settings, reason="update",
             )
-        return {"status": "updated", "message_id": message_id, "publication": await self._db.mark_publication_edited(publication["id"], user_id, new_hash)}
+        return {"status": "updated", "message_id": message_id, "publication": await self._db.mark_publication_edited(publication["id"], actor_user_id, new_hash)}
 
     async def update_many_publications(
-        self, user_id: int, article: dict[str, Any], publications: list[dict[str, Any]], *, send_report: bool = False
+        self, actor_user_id: int, article: dict[str, Any], publications: list[dict[str, Any]], *, send_report: bool = False
     ) -> tuple[dict[str, int], list[str]]:
         outcomes = {"updated": 0, "unchanged": 0, "failed": 0}
         errors: list[str] = []
         for idx, pub in enumerate(publications):
             try:
-                res = await self.update_publication(user_id, article, pub, save_revision=(idx == 0))
+                res = await self.update_publication(actor_user_id, article, pub, save_revision=(idx == 0))
                 outcomes[res["status"]] = outcomes.get(res["status"], 0) + 1
             except AppError as exc:
                 outcomes["failed"] += 1
@@ -343,11 +347,19 @@ class TelegramPublisher:
             ]
             if errors:
                 lines.append("\n" + "\n".join(f"• {e}" for e in errors[:10]))
-            await self.notify_user(user_id, "\n".join(lines))
+            await self.notify_user(actor_user_id, "\n".join(lines))
         return outcomes, errors
 
-    async def notify_user(self, user_id: int, text: str) -> None:
+    async def notify_user(
+        self,
+        user_id: int,
+        text: str,
+        *,
+        reply_markup: InlineKeyboardMarkup | None = None,
+    ) -> None:
         try:
-            await _call_with_retry_after(lambda: self._bot.send_message(chat_id=user_id, text=text))
+            await _call_with_retry_after(
+                lambda: self._bot.send_message(chat_id=user_id, text=text, reply_markup=reply_markup)
+            )
         except TelegramAPIError as exc:
             logger.warning("Не удалось уведомить пользователя %s: %s", user_id, exc)

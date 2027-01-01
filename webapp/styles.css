@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Articler — Monochrome Swiss Minimalism (v18: Widgets & Analytics)
+   Articler — Monochrome Swiss Minimalism (v19: Teams, Review, Comments, Share)
    UI: Articulat CF (.otf) | Logo (.brand-name): Akrobat 800
    ========================================================================== */
 
@@ -122,6 +122,37 @@ body.modal-open { overflow: hidden; }
 .segmented__btn:last-child { border-right: 0; }
 .segmented__btn:hover { color: var(--ink); }
 .segmented__btn.active { background: var(--ink); color: var(--accent-ink); font-weight: 600; }
+
+/* Review Bar & Badges (Трек 3) */
+.review-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--rule); }
+.review-bar__left { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.review-bar__actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.team-select { width: auto; min-width: 150px; padding: 6px 10px; font-size: 13px; min-height: 34px; }
+.review-badge { display: inline-flex; align-items: center; padding: 4px 10px; border: 1px solid var(--rule); border-radius: var(--radius); font-size: 12px; font-weight: 600; color: var(--ink-muted); white-space: nowrap; }
+.review-badge--in_review { border-color: var(--ink); border-style: dashed; color: var(--ink); }
+.review-badge--changes_requested { border-color: var(--ink); background: var(--surface-subtle); color: var(--ink); }
+.review-badge--approved { border-color: var(--ink); background: var(--ink); color: var(--accent-ink); }
+.block-comment-badge { font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* Teams, Comments & Share Modals */
+.team-layout { display: grid; grid-template-columns: 1fr; gap: var(--space-4); }
+@media (min-width: 720px) { .team-layout { grid-template-columns: 230px minmax(0, 1fr); } }
+.team-list { display: flex; flex-direction: column; border-top: 1px solid var(--rule); }
+.team-item { appearance: none; border: 0; border-bottom: 1px solid var(--rule); border-left: 2px solid transparent; background: transparent; color: var(--ink); text-align: left; padding: 10px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
+.team-item:hover { background: var(--surface-subtle); }
+.team-item.active { border-left-color: var(--ink); background: var(--accent-soft); }
+.team-item__title { font-size: 14px; font-weight: 600; }
+.team-item__meta { font-size: 12px; color: var(--ink-muted); }
+.team-detail { border-top: 1px solid var(--rule); padding-top: var(--space-3); }
+@media (min-width: 720px) { .team-detail { border-top: 0; border-left: 1px solid var(--rule); padding-top: 0; padding-left: var(--space-4); } }
+.team-invite-panel { margin-top: var(--space-4); padding-top: var(--space-3); border-top: 1px solid var(--rule); }
+.comment-row { display: flex; flex-direction: column; gap: 6px; padding: var(--space-3) 0; border-bottom: 1px solid var(--rule); }
+.comment-row.is-resolved { opacity: 0.55; }
+.comment-row--client { border-left: 3px solid var(--ink); padding-left: var(--space-3); }
+.comment-row__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; }
+.comment-row__meta { font-size: 12px; color: var(--ink-muted); }
+.comment-row__text { font-size: 14px; white-space: pre-wrap; }
+.share-row__url { font-size: 12px; color: var(--ink-muted); word-break: break-all; }
 
 /* Articles List */
 .articles-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3); margin-bottom: var(--space-4); }
