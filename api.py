@@ -1,4 +1,4 @@
-"""FastAPI REST API (команды, ревью, комментарии, share-превью, FAQ, аналитика, медиа)."""
+"""FastAPI REST API (ui_mode, команды, ревью, комментарии, share-превью, FAQ, аналитика, медиа)."""
 
 import asyncio
 import hmac
@@ -72,6 +72,11 @@ class ArticleSettingsPayload(BaseModel):
 class UserSettingsUpdatePayload(BaseModel):
     timezone: str = Field(default="UTC", min_length=1, max_length=64)
     variables: dict[str, str] = Field(default_factory=dict)
+    ui_mode: str | None = Field(default=None, pattern="^(simple|pro)$")
+
+
+class UiModePayload(BaseModel):
+    ui_mode: str = Field(..., pattern="^(simple|pro)$")
 
 
 class ArticleCreatePayload(BaseModel):
@@ -236,7 +241,7 @@ def create_api_app(
     emoji_service: EmojiService,
     lifespan: Any = None,
 ) -> FastAPI:
-    app = FastAPI(title="Articler API", version="3.2.0", lifespan=lifespan)
+    app = FastAPI(title="Articler API", version="3.3.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def proxy_auth_middleware(request: Request, call_next: Any) -> Any:
@@ -345,7 +350,7 @@ def create_api_app(
             },
         }
 
-    # --- Команды, роли и инвайты (Трек 3) ---
+    # --- Команды, роли и инвайты ---
 
     @app.get("/api/teams")
     async def list_teams(user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
@@ -394,7 +399,7 @@ def create_api_app(
         await db.remove_team_member(team_id, user.id, member_id)
         return {"ok": True}
 
-    # --- Настройки и календарь ---
+    # --- Настройки, режим интерфейса и календарь ---
 
     @app.get("/api/settings")
     async def get_user_settings(user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
@@ -418,7 +423,13 @@ def create_api_app(
             if len(val) > MAX_CUSTOM_VAR_VALUE_LEN:
                 raise ValidationError(f"Значение переменной '{key}' длиннее {MAX_CUSTOM_VAR_VALUE_LEN} символов")
             cleaned_vars[key] = val
-        return {"ok": True, "settings": await db.upsert_user_settings(user.id, tz_name, cleaned_vars)}
+        updated = await db.upsert_user_settings(user.id, tz_name, cleaned_vars, ui_mode=payload.ui_mode)
+        return {"ok": True, "settings": updated}
+
+    @app.put("/api/ui-mode")
+    async def update_ui_mode(payload: UiModePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        mode = await db.update_user_ui_mode(user.id, payload.ui_mode)
+        return {"ok": True, "ui_mode": mode}
 
     @app.get("/api/calendar")
     async def get_calendar(start: datetime = Query(...), end: datetime = Query(...), user: TelegramUser = Depends(current_user)) -> dict[str, Any]:

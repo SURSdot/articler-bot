@@ -1,4 +1,4 @@
-/** Каталог блоков статьи (включая интерактивные виджеты и GIF), конвертер текстовых блоков и безопасный предпросмотр. */
+/** Каталог блоков статьи (все 22 контентных блока в Simple + 3 интерактивных виджета в Pro) и предпросмотр. */
 
 import { applyEmojiContrast } from "./emoji_picker.js?v=13";
 
@@ -23,9 +23,9 @@ export const BLOCK_CATALOG = [
   { type: "slideshow", label: "Слайд-шоу" },
   { type: "map", label: "Карта" },
   { type: "buttons", label: "Кнопки" },
-  { type: "widget:bookmark", label: "Виджет: В закладки" },
-  { type: "widget:quiz", label: "Виджет: Мини-квиз" },
-  { type: "widget:cta", label: "Виджет: Лид-кнопка" },
+  { type: "widget:bookmark", label: "Виджет: В закладки", pro: true },
+  { type: "widget:quiz", label: "Виджет: Мини-квиз", pro: true },
+  { type: "widget:cta", label: "Виджет: Лид-кнопка", pro: true },
   { type: "divider", label: "Разделитель" },
   { type: "footer", label: "Подвал" },
 ];
@@ -37,6 +37,10 @@ export const TEXT_BLOCK_TYPES = [
 
 const TEXT_BLOCK_TYPE_SET = new Set(TEXT_BLOCK_TYPES);
 export const isTextBlock = (type) => TEXT_BLOCK_TYPE_SET.has(type);
+
+export function getVisibleBlockCatalog(isPro) {
+  return isPro ? BLOCK_CATALOG : BLOCK_CATALOG.filter((item) => !item.pro);
+}
 
 export const CODE_LANGUAGES = [
   "", "python", "javascript", "typescript", "json", "yaml", "sql",

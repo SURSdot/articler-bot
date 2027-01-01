@@ -1,4 +1,4 @@
-"""Асинхронный репозиторий Supabase PostgreSQL (команды, ревью, комментарии, share-превью, аналитика)."""
+"""Асинхронный репозиторий Supabase PostgreSQL (ui_mode, команды, ревью, комментарии, share-превью, аналитика)."""
 
 import json
 import secrets
@@ -21,6 +21,7 @@ from exceptions import ForbiddenError, NotFoundError, ValidationError
 MAX_SHARE_CLIENT_COMMENTS = 30
 INVITABLE_ROLES = frozenset({"editor", "author"})
 MANAGEABLE_ROLES = frozenset({"editor", "author"})
+UI_MODES = frozenset({"simple", "pro"})
 
 SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -118,9 +119,11 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         user_id BIGINT PRIMARY KEY,
         timezone TEXT NOT NULL DEFAULT 'UTC',
         variables JSONB NOT NULL DEFAULT '{}'::jsonb,
+        ui_mode TEXT NOT NULL DEFAULT 'simple',
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
     """,
+    "ALTER TABLE public.user_settings ADD COLUMN IF NOT EXISTS ui_mode TEXT NOT NULL DEFAULT 'simple'",
     """
     CREATE TABLE IF NOT EXISTS public.article_publications (
         id TEXT PRIMARY KEY,
@@ -775,33 +778,84 @@ class Database:
             recipients.discard(exclude_user_id)
         return sorted(recipients)
 
-    # --- Настройки профиля ---
+    # --- Настройки профиля и режим интерфейса ---
 
     async def get_user_settings(self, user_id: int) -> dict[str, Any]:
         async with self.pool.acquire() as conn:
-            row = await conn.fetchrow("SELECT timezone, variables, updated_at FROM public.user_settings WHERE user_id=$1", user_id)
+            row = await conn.fetchrow("SELECT timezone, variables, ui_mode, updated_at FROM public.user_settings WHERE user_id=$1", user_id)
         if row is None:
-            return {"timezone": "UTC", "variables": {}, "updated_at": None}
+            return {"timezone": "UTC", "variables": {}, "ui_mode": "simple", "updated_at": None}
         raw_vars = _parse_jsonb(row["variables"], {})
+        raw_mode = str(row["ui_mode"] or "simple")
         return {
             "timezone": row["timezone"] or "UTC",
             "variables": {str(k): str(v) for k, v in raw_vars.items()} if isinstance(raw_vars, dict) else {},
+            "ui_mode": raw_mode if raw_mode in UI_MODES else "simple",
             "updated_at": _to_iso(row["updated_at"]),
         }
 
-    async def upsert_user_settings(self, user_id: int, timezone_name: str, variables: dict[str, str]) -> dict[str, Any]:
+    async def upsert_user_settings(
+        self,
+        user_id: int,
+        timezone_name: str,
+        variables: dict[str, str],
+        *,
+        ui_mode: str | None = None,
+    ) -> dict[str, Any]:
         now = _utc_now()
+        vars_json = json.dumps(variables, ensure_ascii=False)
         async with self.pool.acquire() as conn:
-            row = await conn.fetchrow(
-                "INSERT INTO public.user_settings (user_id, timezone, variables, updated_at) VALUES ($1,$2,$3::jsonb,$4) ON CONFLICT (user_id) DO UPDATE SET timezone=EXCLUDED.timezone, variables=EXCLUDED.variables, updated_at=EXCLUDED.updated_at RETURNING timezone, variables, updated_at",
-                user_id, timezone_name, json.dumps(variables, ensure_ascii=False), now,
-            )
+            if ui_mode in UI_MODES:
+                row = await conn.fetchrow(
+                    """
+                    INSERT INTO public.user_settings (user_id, timezone, variables, ui_mode, updated_at)
+                    VALUES ($1,$2,$3::jsonb,$4,$5)
+                    ON CONFLICT (user_id) DO UPDATE SET
+                        timezone=EXCLUDED.timezone,
+                        variables=EXCLUDED.variables,
+                        ui_mode=EXCLUDED.ui_mode,
+                        updated_at=EXCLUDED.updated_at
+                    RETURNING timezone, variables, ui_mode, updated_at
+                    """,
+                    user_id, timezone_name, vars_json, ui_mode, now,
+                )
+            else:
+                row = await conn.fetchrow(
+                    """
+                    INSERT INTO public.user_settings (user_id, timezone, variables, ui_mode, updated_at)
+                    VALUES ($1,$2,$3::jsonb,'simple',$4)
+                    ON CONFLICT (user_id) DO UPDATE SET
+                        timezone=EXCLUDED.timezone,
+                        variables=EXCLUDED.variables,
+                        updated_at=EXCLUDED.updated_at
+                    RETURNING timezone, variables, ui_mode, updated_at
+                    """,
+                    user_id, timezone_name, vars_json, now,
+                )
         raw_vars = _parse_jsonb(row["variables"], {})
+        raw_mode = str(row["ui_mode"] or "simple")
         return {
             "timezone": row["timezone"],
             "variables": {str(k): str(v) for k, v in raw_vars.items()} if isinstance(raw_vars, dict) else {},
+            "ui_mode": raw_mode if raw_mode in UI_MODES else "simple",
             "updated_at": _to_iso(row["updated_at"]),
         }
+
+    async def update_user_ui_mode(self, user_id: int, ui_mode: str) -> str:
+        mode = "pro" if ui_mode == "pro" else "simple"
+        now = _utc_now()
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """
+                INSERT INTO public.user_settings (user_id, timezone, variables, ui_mode, updated_at)
+                VALUES ($1, 'UTC', '{}'::jsonb, $2, $3)
+                ON CONFLICT (user_id) DO UPDATE SET
+                    ui_mode = EXCLUDED.ui_mode,
+                    updated_at = EXCLUDED.updated_at
+                """,
+                user_id, mode, now,
+            )
+        return mode
 
     # --- Статьи (с правами команд) ---
 
@@ -819,7 +873,6 @@ class Database:
         where_parts: list[str] = []
         params: list[Any] = [user_id]
 
-        # Доступ: личные статьи ИЛИ командные (owner/editor видят все статьи команды, author — только свои)
         access_expr = (
             "( (a.team_id IS NULL AND a.user_id = $1)"
             "  OR (a.team_id IS NOT NULL AND tm.user_id IS NOT NULL AND (tm.role IN ('owner','editor') OR a.user_id = $1)) )"

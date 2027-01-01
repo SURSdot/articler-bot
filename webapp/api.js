@@ -1,4 +1,4 @@
-/** Обёртка над fetch для общения с API (команды, ревью, комментарии, share-ссылки, FAQ, статьи, медиа). */
+/** Обёртка над fetch для общения с API (ui_mode, команды, ревью, комментарии, share-ссылки, FAQ, статьи, медиа). */
 
 const tg = window.Telegram?.WebApp;
 
@@ -35,13 +35,14 @@ export const api = {
   getFaq: () => request("/api/faq"),
   getSettings: () => request("/api/settings"),
   updateSettings: (data) => request("/api/settings", { method: "PUT", body: JSON.stringify(data) }),
+  setUiMode: (uiMode) => request("/api/ui-mode", { method: "PUT", body: JSON.stringify({ ui_mode: uiMode }) }),
   getCalendar: (startIso, endIso) => {
     const params = new URLSearchParams({ start: startIso, end: endIso });
     return request(`/api/calendar?${params.toString()}`);
   },
   listBookmarks: () => request("/api/bookmarks"),
 
-  // Команды и роли (Трек 3)
+  // Команды и роли
   listTeams: () => request("/api/teams"),
   createTeam: (title) => request("/api/teams", { method: "POST", body: JSON.stringify({ title }) }),
   getTeam: (teamId) => request(`/api/teams/${encodeURIComponent(teamId)}`),

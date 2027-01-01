@@ -1,9 +1,9 @@
-/** Главный контроллер Articler (v21: модульный FAQ, команды, ревью, комментарии, share-согласование, deep-link ?open=). */
+/** Главный контроллер Articler (v22: режимы Простой / Профи, модульный FAQ, команды, ревью, комментарии, share, deep-link ?open=). */
 
 import { api } from "./api.js?v=13";
 import {
-  BLOCK_CATALOG, CODE_LANGUAGES, TEXT_BLOCK_TYPES,
-  convertTextBlock, createDefaultBlock, getBlockLabel, getBlockTitle, isTextBlock, newWidgetId, renderSafePreviewHtml,
+  CODE_LANGUAGES, TEXT_BLOCK_TYPES,
+  convertTextBlock, createDefaultBlock, getBlockLabel, getBlockTitle, getVisibleBlockCatalog, isTextBlock, newWidgetId, renderSafePreviewHtml,
 } from "./blocks.js?v=13";
 import {
   COVER_SIZES, COVER_TEMPLATES,
@@ -21,6 +21,7 @@ import { buildOrUpdateTableOfContents } from "./toc.js?v=15";
 const tg = window.Telegram?.WebApp;
 
 const THEME_KEY = "article_studio_theme";
+const UI_MODE_KEY = "articler_ui_mode";
 const DRAFT_PREFIX = "articler_draft_";
 const AUTOSAVE_MS = 1000;
 const SEARCH_MS = 280;
@@ -43,7 +44,8 @@ const ROLE_LABELS = { owner: "Владелец", editor: "Редактор", aut
 const nowDate = new Date();
 const state = {
   user: null,
-  userSettings: { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", variables: {} },
+  uiMode: "simple",
+  userSettings: { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", variables: {}, ui_mode: "simple" },
   limits: { max_chars: 32768, fold_chars: 8000, max_blocks: 500, max_media: 50, max_upload_size_mb: 20, max_import_chars: 200000, trash_retention_days: 30, max_comment_chars: 1000 },
   articles: [], articlesFilter: "all", articlesSearch: "", channels: [], media: [], snippets: [],
   teams: [], activeTeamId: "", activeTeamDetail: null,
@@ -62,7 +64,7 @@ const els = {
   btnOpenComments: $("btn-open-comments"), btnOpenShare: $("btn-open-share"),
   btnOpenAnalytics: $("btn-open-analytics"), btnOpenRevisions: $("btn-open-revisions"),
   btnHeaderUpdatePost: $("btn-header-update-post"), btnSaveNow: $("btn-save-now"),
-  btnOpenFaq: $("btn-open-faq"),
+  uiModeToggle: $("ui-mode-toggle"), btnOpenFaq: $("btn-open-faq"),
   usagePill: $("usage-pill"), usageRail: $("usage-rail"), usageBarFill: $("usage-bar-fill"),
   themeToggle: $("theme-toggle"), tabs: $("tabs"),
   views: { articles: $("view-articles"), editor: $("view-editor"), preview: $("view-preview"), publish: $("view-publish"), media: $("view-media") },
@@ -111,6 +113,7 @@ const els = {
   calendarDayTitle: $("calendar-day-title"), calendarDayItems: $("calendar-day-items"),
   settingsModal: $("settings-modal"), btnCloseSettings: $("btn-close-settings"),
   btnCancelSettings: $("btn-cancel-settings"), btnSaveSettings: $("btn-save-settings"),
+  settingsUiModeGroup: $("settings-ui-mode-group"),
   settingsTimezoneInput: $("settings-timezone-input"), btnDetectTimezone: $("btn-detect-timezone"),
   settingsVarsList: $("settings-vars-list"), btnAddVariable: $("btn-add-variable"),
   importModal: $("import-modal"), importModalTitle: $("import-modal-title"),
@@ -140,7 +143,9 @@ const els = {
   toast: $("toast"),
 };
 
-/* --- Тема и утилиты --- */
+/* --- Тема, режим интерфейса и утилиты --- */
+const isProMode = () => state.uiMode === "pro";
+
 const getTheme = () => (document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light");
 function applyTheme(theme, { persist = false } = {}) {
   const n = theme === "dark" ? "dark" : "light";
@@ -158,6 +163,71 @@ function initTheme() {
     try { if (!localStorage.getItem(THEME_KEY)) applyTheme(ev.matches ? "dark" : "light"); } catch { applyTheme(ev.matches ? "dark" : "light"); }
   });
   tg?.onEvent?.("themeChanged", () => { try { if (!localStorage.getItem(THEME_KEY) && tg?.colorScheme) applyTheme(tg.colorScheme); } catch {} });
+}
+
+function applyUiMode(mode, { persistLocal = false, syncServer = false, silent = false } = {}) {
+  const next = mode === "pro" ? "pro" : "simple";
+  state.uiMode = next;
+  if (state.userSettings) state.userSettings.ui_mode = next;
+  document.documentElement.setAttribute("data-ui-mode", next);
+  syncSegmented(els.uiModeToggle, "uiMode", next);
+  syncSegmented(els.settingsUiModeGroup, "uiMode", next);
+  if (persistLocal) { try { localStorage.setItem(UI_MODE_KEY, next); } catch {} }
+
+  if (next === "simple") {
+    if (state.articlesFilter === "in_review") {
+      state.articlesFilter = "all";
+      els.articlesFilters.querySelectorAll(".filter-tab").forEach((el) => {
+        const a = el.dataset.status === "all";
+        el.classList.toggle("active", a);
+        el.setAttribute("aria-selected", String(a));
+      });
+      reloadArticlesList();
+    }
+    if (isModalOpen(els.teamsModal)) closeTeamsModal();
+    if (isModalOpen(els.commentsModal)) closeCommentsModal();
+    if (isModalOpen(els.shareModal)) closeShareModal();
+    if (isModalOpen(els.analyticsModal)) closeAnalyticsModal();
+    if (isModalOpen(els.revisionsModal)) closeRevisionsModal();
+    if (isModalOpen(els.templatesModal)) closeTemplatesModal();
+    if (isModalOpen(els.snippetEditModal)) closeSnippetEditModal();
+  }
+
+  renderPalette();
+  renderArticlesList();
+  if (state.activeArticle) {
+    renderReviewBar();
+    renderBlocks();
+    syncHeaderControls();
+  }
+
+  if (syncServer) {
+    api.setUiMode(next).catch(() => {});
+  }
+  if (!silent) {
+    showToast(next === "pro" ? "Включён профессиональный режим" : "Включён упрощённый режим");
+  }
+}
+
+function initUiMode() {
+  const initial = document.documentElement.getAttribute("data-ui-mode") === "pro" ? "pro" : "simple";
+  state.uiMode = initial;
+  syncSegmented(els.uiModeToggle, "uiMode", initial);
+  syncSegmented(els.settingsUiModeGroup, "uiMode", initial);
+
+  els.uiModeToggle.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-ui-mode]");
+    if (!btn || btn.dataset.uiMode === state.uiMode) return;
+    haptic("light");
+    applyUiMode(btn.dataset.uiMode, { persistLocal: true, syncServer: true, silent: false });
+  });
+
+  els.settingsUiModeGroup.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-ui-mode]");
+    if (!btn || btn.dataset.uiMode === state.uiMode) return;
+    haptic("light");
+    applyUiMode(btn.dataset.uiMode, { persistLocal: true, syncServer: true, silent: true });
+  });
 }
 
 function consumeRequestedArticleId() {
@@ -320,7 +390,7 @@ function switchView(viewName) {
   else if (viewName === "media") renderMediaLibrary();
 }
 
-/* --- Ревью-панель в шапке редактора (Трек 3) --- */
+/* --- Ревью-панель в шапке редактора (Трек 3, Pro) --- */
 function renderReviewBar() {
   const a = state.activeArticle;
   if (!a) return;
@@ -674,6 +744,7 @@ function addVarRowToDom(key = "", value = "") {
   els.settingsVarsList.appendChild(row);
 }
 function openSettingsModal() {
+  syncSegmented(els.settingsUiModeGroup, "uiMode", state.uiMode);
   els.settingsTimezoneInput.value = activeTz(); els.settingsVarsList.innerHTML = "";
   const entries = Object.entries(state.userSettings?.variables || {});
   if (entries.length) entries.forEach(([k, v]) => addVarRowToDom(k, v)); else addVarRowToDom("", "");
@@ -688,7 +759,7 @@ async function saveSettings() {
   }
   els.btnSaveSettings.disabled = true;
   try {
-    const res = await api.updateSettings({ timezone: tz, variables: vars });
+    const res = await api.updateSettings({ timezone: tz, variables: vars, ui_mode: state.uiMode });
     state.userSettings = res.settings; els.scheduleTzHint.textContent = activeTz();
     closeSettingsModal();
     if (state.activeTab === "preview") refreshPreview();
@@ -881,9 +952,17 @@ function renderArticlesList() {
   if (!state.articles.length) {
     const empty = document.createElement("div"); empty.className = "empty-state";
     const h = document.createElement("h2"); h.className = "empty-state__title"; h.textContent = isTrash ? "Корзина пуста" : (state.articlesSearch ? "Ничего не найдено" : "Статей пока нет");
-    const p = document.createElement("p"); p.className = "empty-state__text"; p.textContent = isTrash ? `Удалённые статьи хранятся ${state.limits.trash_retention_days} дней.` : (state.articlesSearch ? "Попробуйте изменить запрос или фильтр." : "Создайте черновик, выберите шаблон или импортируйте разметку.");
+    const p = document.createElement("p"); p.className = "empty-state__text"; p.textContent = isTrash ? `Удалённые статьи хранятся ${state.limits.trash_retention_days} дней.` : (state.articlesSearch ? "Попробуйте изменить запрос или фильтр." : "Создайте черновик или импортируйте готовую разметку.");
     empty.append(h, p);
-    if (!isTrash && !state.articlesSearch) { const a = document.createElement("div"); a.className = "actions-row"; a.append(makeBtn("Создать статью", "btn btn--primary", createNewArticle), makeBtn("Шаблоны", "btn btn--secondary", () => openTemplatesModal("builtin"))); empty.appendChild(a); }
+    if (!isTrash && !state.articlesSearch) {
+      const a = document.createElement("div"); a.className = "actions-row";
+      a.append(
+        makeBtn("Создать статью", "btn btn--primary", createNewArticle),
+        makeBtn("Импорт", "btn btn--secondary", () => openImportModal("new")),
+        makeBtn("Шаблоны", "btn btn--secondary pro-only", () => openTemplatesModal("builtin"))
+      );
+      empty.appendChild(a);
+    }
     els.articlesList.appendChild(empty); return;
   }
   for (const article of state.articles) {
@@ -896,10 +975,10 @@ function renderArticlesList() {
     if (isTrash) { st.className = "article-row__status"; st.textContent = `В корзине (${fmtDate(article.deleted_at)})`; }
     else if (article.has_unpublished_changes) { st.className = "article-row__status article-row__status--dirty"; st.textContent = "Есть неопубликованные правки"; }
     else if (article.publications_count > 0 || article.published_message_id) { st.className = "article-row__status article-row__status--published"; st.textContent = article.publications_count > 1 ? `Опубликовано (${article.publications_count})` : "Опубликовано"; }
-    else { st.className = "article-row__status"; st.textContent = REVIEW_LABELS[article.review_status] || "Черновик"; }
+    else { st.className = "article-row__status"; st.textContent = isProMode() ? (REVIEW_LABELS[article.review_status] || "Черновик") : "Черновик"; }
     meta.appendChild(st);
-    if (article.team_title) { const tm = document.createElement("span"); tm.textContent = `Команда: ${article.team_title}`; meta.appendChild(tm); }
-    if (article.comments_open_count > 0) { const cm = document.createElement("span"); cm.textContent = `Правки: ${article.comments_open_count}`; meta.appendChild(cm); }
+    if (article.team_title) { const tm = document.createElement("span"); tm.className = "pro-only"; tm.textContent = `Команда: ${article.team_title}`; meta.appendChild(tm); }
+    if (article.comments_open_count > 0) { const cm = document.createElement("span"); cm.className = "pro-only"; cm.textContent = `Правки: ${article.comments_open_count}`; meta.appendChild(cm); }
     if (!isTrash && article.scheduled_count > 0) { const s = document.createElement("span"); s.textContent = `Запланировано: ${article.scheduled_count}`; meta.appendChild(s); }
     const bc = document.createElement("span"); bc.textContent = `Блоков: ${(article.blocks || []).length}`;
     const cc = document.createElement("span"); cc.textContent = `${countArticleChars(article).toLocaleString("ru-RU")} / ${state.limits.max_chars.toLocaleString("ru-RU")}`;
@@ -1163,7 +1242,7 @@ function attachPointerReorder(handleEl, rowEl, sourceIndex, blocks) {
   });
 }
 
-/* --- Редактор блоков (включая интерактивные виджеты) --- */
+/* --- Редактор блоков (все блоки + виджеты) --- */
 const ALIGN_OPTS = [{ value: "left", label: "По левому краю" }, { value: "center", label: "По центру" }, { value: "right", label: "По правому краю" }];
 const STYLE_OPTS = [{ value: "default", label: "Нейтральный" }, { value: "primary", label: "Основной" }, { value: "success", label: "Успех" }, { value: "danger", label: "Акцент" }, { value: "link", label: "Ссылка" }];
 
@@ -1313,9 +1392,9 @@ function renderBlocks() {
     const head = document.createElement("div"); head.className = "block-row__head";
     const ctrls = document.createElement("div"); ctrls.className = "block-row__controls";
     if (isTextBlock(block.type)) { const em = makeBtn("Эмодзи", "icon-btn", toggleEmojiPicker); em.addEventListener("mousedown", (e) => e.preventDefault()); ctrls.appendChild(em); }
-    const cmt = makeBtn("Коммент.", "icon-btn block-comment-badge", () => openCommentsModal(index));
+    const cmt = makeBtn("Коммент.", "icon-btn block-comment-badge pro-only", () => openCommentsModal(index));
     cmt.title = "Комментарии к этому блоку";
-    const snip = makeBtn("⊞", "icon-btn", () => saveSnippetFromBlock(block)); snip.title = "Сохранить блок как сниппет";
+    const snip = makeBtn("⊞", "icon-btn pro-only", () => saveSnippetFromBlock(block)); snip.title = "Сохранить блок как сниппет";
     const dup = makeBtn("⧉", "icon-btn", () => {
       pushUndoSnapshot();
       const copy = JSON.parse(JSON.stringify(block));
@@ -1338,7 +1417,7 @@ function renderBlocks() {
 
 function renderPalette() {
   els.blockPalette.innerHTML = ""; els.addBlockGrid.innerHTML = "";
-  for (const item of BLOCK_CATALOG) {
+  for (const item of getVisibleBlockCatalog(isProMode())) {
     els.blockPalette.appendChild(makeBtn(item.label, "palette-btn", () => appendNewBlock(item.type)));
     els.addBlockGrid.appendChild(makeBtn(item.label, "palette-btn", () => appendNewBlock(item.type)));
   }
@@ -1751,7 +1830,7 @@ function bindEvents() {
 }
 
 async function bootstrap() {
-  initTheme(); initCoverSelects();
+  initTheme(); initUiMode(); initCoverSelects();
   initFaqModal({ onStateChange: () => { syncBodyModalState(); syncBackButton(); } });
   initSelectionMenu({ onOpenEmojiPicker: toggleEmojiPicker });
   initEmojiPicker({
@@ -1775,6 +1854,9 @@ async function bootstrap() {
     ]);
     state.user = meRes.user; state.limits = meRes.limits;
     if (meRes.settings?.timezone) state.userSettings = meRes.settings;
+    if (meRes.settings?.ui_mode) {
+      applyUiMode(meRes.settings.ui_mode, { persistLocal: true, syncServer: false, silent: true });
+    }
     els.scheduleTzHint.textContent = activeTz();
     state.articles = articlesRes.items; state.channels = channelsRes.items; state.media = mediaRes.items;
     setEmojiPacks(emojiRes.items || []); state.snippets = snipRes.items || []; state.teams = teamsRes.items || [];
