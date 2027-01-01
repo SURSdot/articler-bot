@@ -1,4 +1,4 @@
-"""Централизованная конфигурация приложения (Supabase + HF Spaces + Render Proxy + Bot API 10.5)."""
+"""Централизованная конфигурация приложения (Supabase + Scheduler + Revisions + Bot API 10.5)."""
 
 from functools import lru_cache
 from pathlib import Path
@@ -20,9 +20,19 @@ MAX_BUTTONS_PER_ROW: Final[int] = 8
 MAX_TABLE_ROWS: Final[int] = 50
 MAX_TABLE_COLS: Final[int] = 20
 MAX_IMPORT_RAW_CHARS: Final[int] = 200_000
+
+# Эмодзи, корзина, версии и отложенный постинг
 MAX_EMOJI_PACKS_PER_USER: Final[int] = 20
 MAX_EMOJI_ITEMS_PER_PACK: Final[int] = 200
 EMOJI_THUMB_CACHE_TTL_SECONDS: Final[int] = 86_400
+
+TRASH_RETENTION_DAYS: Final[int] = 30
+MAX_REVISIONS_PER_ARTICLE: Final[int] = 30
+SCHEDULER_POLL_INTERVAL_SECONDS: Final[int] = 30
+SCHEDULER_BATCH_SIZE: Final[int] = 10
+SCHEDULER_LOCK_TIMEOUT_SECONDS: Final[int] = 300
+SCHEDULER_MAX_ATTEMPTS: Final[int] = 3
+TRASH_PURGE_INTERVAL_SECONDS: Final[int] = 3_600
 
 ALLOWED_URL_SCHEMES: Final[frozenset[str]] = frozenset({"https", "http", "mailto", "tel", "tg"})
 ALLOWED_EXTERNAL_MEDIA_SCHEMES: Final[frozenset[str]] = frozenset({"https", "http"})
@@ -125,10 +135,11 @@ class Settings(BaseSettings):
     telegram_api_base: str = Field(default="")
     trust_proxy_headers: bool = Field(default=True)
 
-    # Keep-alive для Render (по умолчанию 600 с = 10 мин; 0 — выключить)
     render_keepalive_url: str = Field(default="")
     render_keepalive_interval_seconds: int = Field(default=600, ge=0, le=3_600)
     render_keepalive_timeout_seconds: int = Field(default=15, ge=3, le=60)
+
+    scheduler_enabled: bool = Field(default=True)
 
     bot_mode: str = Field(default="webhook")
     webhook_secret: str = Field(default="")

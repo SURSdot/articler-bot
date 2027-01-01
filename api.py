@@ -1,10 +1,11 @@
-"""FastAPI REST API, импорт разметки, кастомные эмодзи, Supabase Storage/Postgres и раздача Mini App."""
+"""FastAPI REST API: статьи, корзина, версии, мульти-публикации, расписание, медиа, эмодзи и импорт."""
 
 import hmac
 import logging
 import mimetypes
 import re
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from aiogram import Bot, Dispatcher
@@ -28,6 +29,7 @@ from config import (
     RICH_MESSAGE_MAX_BLOCKS,
     RICH_MESSAGE_MAX_CHARS,
     RICH_MESSAGE_MAX_MEDIA,
+    TRASH_RETENTION_DAYS,
     WEBAPP_DIR,
     Settings,
 )
@@ -80,10 +82,24 @@ class EmojiPackAddPayload(BaseModel):
 
 
 class PublishPayload(BaseModel):
-    mode: str = Field(default="new", pattern="^(new|update)$")
+    mode: str = Field(default="new", pattern="^(new|update|update_all)$")
     channel_id: int | None = None
+    publication_id: str | None = None
     disable_notification: bool = False
     protect_content: bool = False
+    delivery_mode: str = Field(default="direct", pattern="^(direct|forward)$")
+
+
+class ScheduleCreatePayload(BaseModel):
+    channel_id: int
+    scheduled_for: datetime
+    disable_notification: bool = False
+    protect_content: bool = False
+    delivery_mode: str = Field(default="direct", pattern="^(direct|forward)$")
+
+
+class RevisionCreatePayload(BaseModel):
+    reason: str = Field(default="manual", max_length=40)
 
 
 class ChannelConnectPayload(BaseModel):
@@ -111,7 +127,7 @@ def create_api_app(
     lifespan: Any = None,
 ) -> FastAPI:
     """Собирает FastAPI-приложение с API и статикой Mini App на одном origin."""
-    app = FastAPI(title="Articler API", version="1.2.0", lifespan=lifespan)
+    app = FastAPI(title="Articler API", version="2.0.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def proxy_auth_middleware(request: Request, call_next: Any) -> Any:
@@ -265,18 +281,27 @@ def create_api_app(
                 "max_media": RICH_MESSAGE_MAX_MEDIA,
                 "max_upload_size_mb": settings.max_upload_size_mb,
                 "max_import_chars": MAX_IMPORT_RAW_CHARS,
+                "trash_retention_days": TRASH_RETENTION_DAYS,
             },
         }
 
-    # --- Статьи и импорт разметки ---
+    # --- Статьи, поиск, фильтры, корзина ---
 
     @app.get("/api/articles")
     async def list_articles(
         limit: int = Query(default=settings.default_page_size, ge=1, le=settings.max_page_size),
         offset: int = Query(default=0, ge=0),
+        status: str = Query(default="all", pattern="^(all|draft|published|scheduled|trash)$"),
+        search: str = Query(default="", max_length=160),
         user: TelegramUser = Depends(current_user),
     ) -> dict[str, Any]:
-        items, total = await db.list_articles(user.id, limit=limit, offset=offset)
+        items, total = await db.list_articles(
+            user.id,
+            limit=limit,
+            offset=offset,
+            status_filter=status,
+            search=search,
+        )
         return {"ok": True, "items": items, "total": total, "limit": limit, "offset": offset}
 
     @app.post("/api/articles")
@@ -316,7 +341,7 @@ def create_api_app(
 
     @app.get("/api/articles/{article_id}")
     async def get_article(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
-        article = await db.get_article(article_id, user.id)
+        article = await db.get_article(article_id, user.id, include_relations=True)
         return {"ok": True, "article": article}
 
     @app.put("/api/articles/{article_id}")
@@ -341,6 +366,16 @@ def create_api_app(
         user: TelegramUser = Depends(current_user),
     ) -> dict[str, Any]:
         article = await db.get_article(article_id, user.id)
+        if payload.mode == "replace":
+            # Автоматически сохраняем снимок перед полной заменой содержимого
+            await db.create_revision(
+                article_id=article_id,
+                user_id=user.id,
+                title=article["title"],
+                blocks=article.get("blocks", []),
+                settings=article.get("settings", {}),
+                reason="before_import_replace",
+            )
         result = parse_markup_to_blocks(payload.text, fmt=payload.format)
         existing_blocks = article.get("blocks", [])
         merged_blocks = result.blocks if payload.mode == "replace" else [*existing_blocks, *result.blocks]
@@ -361,13 +396,75 @@ def create_api_app(
 
     @app.delete("/api/articles/{article_id}")
     async def delete_article(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
-        await db.delete_article(article_id, user.id)
+        await db.soft_delete_article(article_id, user.id)
+        return {"ok": True, "retention_days": TRASH_RETENTION_DAYS}
+
+    @app.post("/api/articles/{article_id}/restore")
+    async def restore_article(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        article = await db.restore_article(article_id, user.id)
+        return {"ok": True, "article": article}
+
+    @app.delete("/api/articles/{article_id}/permanent")
+    async def delete_article_permanent(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        await db.delete_article_permanent(article_id, user.id)
         return {"ok": True}
 
     @app.post("/api/articles/{article_id}/duplicate")
     async def duplicate_article(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         article = await db.duplicate_article(article_id, user.id)
         return {"ok": True, "article": article}
+
+    # --- Версии (снимки) статьи ---
+
+    @app.get("/api/articles/{article_id}/revisions")
+    async def list_revisions(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        await db.get_article(article_id, user.id)
+        items = await db.list_revisions(article_id, user.id)
+        return {"ok": True, "items": items}
+
+    @app.post("/api/articles/{article_id}/revisions")
+    async def create_revision(
+        article_id: str,
+        payload: RevisionCreatePayload,
+        user: TelegramUser = Depends(current_user),
+    ) -> dict[str, Any]:
+        article = await db.get_article(article_id, user.id)
+        rev = await db.create_revision(
+            article_id=article_id,
+            user_id=user.id,
+            title=article["title"],
+            blocks=article.get("blocks", []),
+            settings=article.get("settings", {}),
+            reason=payload.reason.strip() or "manual",
+        )
+        return {"ok": True, "revision": rev}
+
+    @app.post("/api/articles/{article_id}/revisions/{revision_id}/restore")
+    async def restore_revision(
+        article_id: str,
+        revision_id: str,
+        user: TelegramUser = Depends(current_user),
+    ) -> dict[str, Any]:
+        current = await db.get_article(article_id, user.id)
+        rev = await db.get_revision(revision_id, article_id, user.id)
+        await db.create_revision(
+            article_id=article_id,
+            user_id=user.id,
+            title=current["title"],
+            blocks=current.get("blocks", []),
+            settings=current.get("settings", {}),
+            reason="before_restore",
+        )
+        updated = await db.update_article(
+            article_id=article_id,
+            user_id=user.id,
+            title=rev["title"],
+            blocks=rev["blocks"],
+            settings=rev["settings"],
+        )
+        return {"ok": True, "article": updated}
+
+    # --- Компиляция, превью и мульти-публикации ---
 
     @app.post("/api/articles/{article_id}/compile")
     async def compile_article(
@@ -398,21 +495,117 @@ def create_api_app(
         payload: PublishPayload,
         user: TelegramUser = Depends(current_user),
     ) -> dict[str, Any]:
-        article = await db.get_article(article_id, user.id)
-        if payload.mode == "update":
-            sent = await publisher.update_published_post(user.id, article)
-        else:
+        article = await db.get_article(article_id, user.id, include_relations=True)
+
+        if payload.mode == "new":
             if not payload.channel_id:
                 raise ValidationError("Выберите канал для публикации")
-            sent = await publisher.publish_to_channel(
+            result = await publisher.publish_to_channel(
                 user.id,
                 article,
                 payload.channel_id,
                 disable_notification=payload.disable_notification,
                 protect_content=payload.protect_content,
+                delivery_mode=payload.delivery_mode,
             )
-        updated = await db.get_article(article_id, user.id)
-        return {"ok": True, "message_id": sent.message_id, "article": updated}
+            updated = await db.get_article(article_id, user.id, include_relations=True)
+            return {"ok": True, "status": result["status"], "message_id": result["message_id"], "article": updated}
+
+        if payload.mode == "update":
+            if payload.publication_id:
+                pub = await db.get_publication(payload.publication_id, user.id)
+            else:
+                direct_pubs = [
+                    p
+                    for p in article.get("publications", [])
+                    if p["status"] == "active" and p["delivery_mode"] == "direct"
+                ]
+                if not direct_pubs:
+                    raise ValidationError("Нет активных редактируемых публикаций для этой статьи")
+                pub = direct_pubs[0]
+            result = await publisher.update_publication(user.id, article, pub)
+            updated = await db.get_article(article_id, user.id, include_relations=True)
+            return {"ok": True, "status": result["status"], "message_id": result["message_id"], "article": updated}
+
+        # update_all
+        editable_pubs = [
+            p
+            for p in article.get("publications", [])
+            if p["status"] == "active" and p["delivery_mode"] == "direct"
+        ]
+        if not editable_pubs:
+            raise ValidationError("Нет активных редактируемых публикаций")
+
+        outcomes = {"updated": 0, "unchanged": 0, "failed": 0}
+        errors: list[str] = []
+        for idx, pub in enumerate(editable_pubs):
+            try:
+                res = await publisher.update_publication(user.id, article, pub, save_revision=(idx == 0))
+                outcomes[res["status"]] = outcomes.get(res["status"], 0) + 1
+            except AppError as exc:
+                outcomes["failed"] += 1
+                errors.append(f"{pub.get('channel_title') or pub['channel_id']}: {exc.message}")
+
+        updated = await db.get_article(article_id, user.id, include_relations=True)
+        return {
+            "ok": True,
+            "status": "updated_all",
+            "summary": outcomes,
+            "errors": errors,
+            "article": updated,
+        }
+
+    @app.delete("/api/publications/{publication_id}")
+    async def unlink_publication(publication_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        await db.delete_publication(publication_id, user.id)
+        return {"ok": True}
+
+    # --- Отложенный постинг ---
+
+    @app.get("/api/scheduled")
+    async def list_scheduled(
+        article_id: str | None = Query(default=None),
+        user: TelegramUser = Depends(current_user),
+    ) -> dict[str, Any]:
+        items = await db.list_scheduled_posts(user.id, article_id=article_id)
+        return {"ok": True, "items": items}
+
+    @app.post("/api/articles/{article_id}/schedule")
+    async def schedule_article(
+        article_id: str,
+        payload: ScheduleCreatePayload,
+        user: TelegramUser = Depends(current_user),
+    ) -> dict[str, Any]:
+        article = await db.get_article(article_id, user.id)
+        scheduled_dt = payload.scheduled_for
+        if scheduled_dt.tzinfo is None:
+            scheduled_dt = scheduled_dt.replace(tzinfo=timezone.utc)
+        scheduled_utc = scheduled_dt.astimezone(timezone.utc)
+        if scheduled_utc <= datetime.now(timezone.utc):
+            raise ValidationError("Выберите время публикации в будущем")
+
+        channel_title, _ = await publisher.verify_channel_access(user.id, payload.channel_id)
+        # Предварительно валидируем статью, чтобы ошибка проявилась сразу, а не в момент отправки
+        compile_target = "private" if payload.delivery_mode == "forward" else "channel"
+        await publisher.compile_for_user(user.id, article, target=compile_target)
+
+        scheduled = await db.create_scheduled_post(
+            article_id=article_id,
+            user_id=user.id,
+            channel_id=payload.channel_id,
+            channel_title=channel_title,
+            scheduled_for=scheduled_utc,
+            disable_notification=payload.disable_notification,
+            protect_content=payload.protect_content,
+            delivery_mode=payload.delivery_mode,
+        )
+        updated = await db.get_article(article_id, user.id, include_relations=True)
+        return {"ok": True, "scheduled": scheduled, "article": updated}
+
+    @app.delete("/api/scheduled/{schedule_id}")
+    async def cancel_scheduled(schedule_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        await db.cancel_scheduled_post(schedule_id, user.id)
+        return {"ok": True}
 
     # --- Каналы ---
 

@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Articler — редактор статей Telegram</title>
-    <link rel="icon" type="image/svg+xml" href="Articler_Logo.svg?v=11" />
+    <link rel="icon" type="image/svg+xml" href="Articler_Logo.svg?v=14" />
     <script>
       (function () {
         try {
@@ -20,11 +20,10 @@
         }
       })();
     </script>
-    <!-- Akrobat оставлен только для текстовой части логотипа (.brand-name) -->
     <link rel="preconnect" href="https://fonts.cdnfonts.com" crossorigin />
     <link href="https://fonts.cdnfonts.com/css/akrobat" rel="stylesheet" />
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="styles.css?v=11" />
+    <link rel="stylesheet" href="styles.css?v=14" />
   </head>
   <body>
     <div id="app" class="studio">
@@ -32,7 +31,7 @@
         <div class="studio-header__inner">
           <div class="studio-header__brand">
             <img
-              src="Articler_Logo.svg?v=11"
+              src="Articler_Logo.svg?v=14"
               alt="Articler"
               class="brand-logo"
               width="24"
@@ -44,6 +43,10 @@
 
           <div class="studio-header__actions">
             <span id="usage-pill" class="usage-meter hidden">0 / 32 768</span>
+            <button id="btn-undo" class="icon-btn hidden" type="button" title="Отменить (Ctrl+Z)" aria-label="Отменить" disabled>↶</button>
+            <button id="btn-redo" class="icon-btn hidden" type="button" title="Повторить (Ctrl+Shift+Z)" aria-label="Повторить" disabled>↷</button>
+            <button id="btn-open-revisions" class="btn btn--ghost btn--sm hidden" type="button">Версии</button>
+            <button id="btn-header-update-post" class="btn btn--secondary btn--sm hidden" type="button">Обновить пост</button>
             <button id="btn-save-now" class="btn btn--primary btn--sm hidden" type="button">Сохранить</button>
             <button
               id="theme-toggle"
@@ -84,19 +87,38 @@
             <div class="page-head">
               <div>
                 <h1 class="page-title">Статьи</h1>
-                <p class="page-lead">Черновики и опубликованные посты для каналов Telegram.</p>
+                <p class="page-lead">Черновики, отложенные выпуски, опубликованные посты и корзина.</p>
               </div>
               <div class="head-actions">
                 <button id="btn-open-import-list" class="btn btn--secondary" type="button">Импорт</button>
                 <button id="btn-create-article" class="btn btn--primary" type="button">Новая статья</button>
               </div>
             </div>
+
+            <div class="articles-toolbar">
+              <div id="articles-filters" class="filter-tabs" role="tablist" aria-label="Фильтр статей">
+                <button class="filter-tab active" data-status="all" type="button" role="tab" aria-selected="true">Все</button>
+                <button class="filter-tab" data-status="draft" type="button" role="tab" aria-selected="false">Черновики</button>
+                <button class="filter-tab" data-status="published" type="button" role="tab" aria-selected="false">Опубликованные</button>
+                <button class="filter-tab" data-status="scheduled" type="button" role="tab" aria-selected="false">Отложенные</button>
+                <button class="filter-tab" data-status="trash" type="button" role="tab" aria-selected="false">Корзина</button>
+              </div>
+              <input
+                id="articles-search"
+                class="input articles-search"
+                type="search"
+                placeholder="Поиск по названию"
+                aria-label="Поиск статей по названию"
+              />
+            </div>
+
             <div id="articles-list" class="articles-table"></div>
           </main>
 
           <main id="view-editor" class="view hidden">
             <div class="editor-grid">
               <div class="editor-sheet">
+                <div id="offline-banner" class="notice notice--warn hidden"></div>
                 <section class="title-block">
                   <label class="field__label" for="article-title">Название черновика</label>
                   <input
@@ -127,9 +149,12 @@
                     <button id="btn-open-import-editor" class="btn btn--secondary palette-import-btn" type="button">
                       Импорт разметки
                     </button>
+                    <button id="btn-open-emoji-palette" class="btn btn--secondary palette-import-btn" type="button" style="margin-top:8px;">
+                      Премиум-эмодзи
+                    </button>
                   </div>
                   <h2 class="section-heading">Добавить блок</h2>
-                  <p class="section-hint">Вставляется в конец статьи. Порядок меняется стрелками.</p>
+                  <p class="section-hint">Порядок меняется перетаскиванием за ⋮⋮ или стрелками.</p>
                   <div id="block-palette" class="palette-grid"></div>
                 </div>
               </aside>
@@ -166,7 +191,7 @@
             <div class="page-head">
               <div>
                 <h1 class="page-title">Публикация</h1>
-                <p class="page-lead">Отправьте тестовое сообщение себе или опубликуйте статью в канал.</p>
+                <p class="page-lead">Отправьте превью, опубликуйте сразу или запланируйте выпуск в один или несколько каналов.</p>
               </div>
             </div>
 
@@ -177,13 +202,23 @@
             </section>
 
             <section class="sheet-section">
-              <h2 class="section-heading">Публикация в канал</h2>
+              <h2 class="section-heading">Новая или отложенная публикация</h2>
               <div id="publish-channels-empty" class="notice hidden">
                 Каналы ещё не подключены. Добавьте бота администратором с правом публикации и привяжите канал ниже.
               </div>
               <div class="field-group">
                 <label class="field__label" for="publish-channel-select">Канал назначения</label>
                 <select id="publish-channel-select" class="input"></select>
+              </div>
+              <div class="field-group">
+                <span class="field__label">Способ отправки</span>
+                <div id="delivery-mode-group" class="segmented" role="radiogroup" aria-label="Способ доставки">
+                  <button class="segmented__btn active" data-delivery="direct" type="button" aria-pressed="true">Напрямую</button>
+                  <button class="segmented__btn" data-delivery="forward" type="button" aria-pressed="false">Пересылка (эмодзи)</button>
+                </div>
+                <p id="delivery-mode-hint" class="section-hint" style="margin-top:6px;margin-bottom:0;">
+                  Прямая отправка позволяет потом редактировать пост в канале.
+                </p>
               </div>
               <div class="options-row">
                 <label class="check-option">
@@ -196,12 +231,31 @@
                 </label>
               </div>
               <div class="actions-row">
-                <button id="btn-publish-new" class="btn btn--primary" type="button">Опубликовать</button>
-                <button id="btn-publish-update" class="btn btn--secondary hidden" type="button">
-                  Обновить опубликованный пост
+                <button id="btn-publish-new" class="btn btn--primary" type="button">Опубликовать сейчас</button>
+              </div>
+
+              <div class="schedule-box">
+                <label class="field__label" for="schedule-datetime">Или запланировать на дату и время</label>
+                <div class="inline-form">
+                  <input id="schedule-datetime" class="input" type="datetime-local" />
+                  <button id="btn-schedule-submit" class="btn btn--secondary" type="button">Запланировать</button>
+                </div>
+              </div>
+            </section>
+
+            <section class="sheet-section">
+              <div class="section-bar">
+                <h2 class="section-heading">Опубликованные копии</h2>
+                <button id="btn-publish-update-all" class="btn btn--secondary btn--sm hidden" type="button">
+                  Обновить все
                 </button>
               </div>
-              <p id="published-meta" class="meta-line hidden"></p>
+              <div id="publications-list" class="list-rows"></div>
+            </section>
+
+            <section class="sheet-section">
+              <h2 class="section-heading">Запланированные публикации</h2>
+              <div id="scheduled-list" class="list-rows"></div>
             </section>
 
             <section class="sheet-section">
@@ -219,7 +273,7 @@
             <div class="page-head">
               <div>
                 <h1 class="page-title">Медиа</h1>
-                <p class="page-lead">Загруженные файлы для фото, видео, аудио, документов, коллажей и слайд-шоу.</p>
+                <p class="page-lead">Тяжёлые фото автоматически сжимаются перед загрузкой для быстрой отправки.</p>
               </div>
               <label class="btn btn--primary upload-trigger">
                 Загрузить файл
@@ -237,15 +291,9 @@
         </div>
       </div>
 
-      <!-- Модальное окно импорта готовой разметки (Markdown / HTML / Rich HTML) -->
-      <div
-        id="import-modal"
-        class="modal hidden"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="import-modal-title"
-      >
-        <div class="modal__backdrop" data-close-modal="true"></div>
+      <!-- Модальное окно импорта готовой разметки -->
+      <div id="import-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
+        <div class="modal__backdrop" data-close-modal="import"></div>
         <div class="modal__panel">
           <div class="modal__head">
             <div>
@@ -275,7 +323,7 @@
           </div>
 
           <div id="import-title-wrap" class="field-group">
-            <label class="field__label" for="import-title-input">Название черновика (если оставить пустым — возьмём из первого заголовка)</label>
+            <label class="field__label" for="import-title-input">Название черновика (если пусто — возьмём из первого заголовка)</label>
             <input id="import-title-input" class="input" type="text" maxlength="160" placeholder="Определится автоматически" />
           </div>
 
@@ -290,7 +338,7 @@
             <textarea
               id="import-textarea"
               class="textarea textarea--code import-textarea"
-              placeholder="# Заголовок статьи&#10;&#10;Абзац с **жирным**, *курсивом*, [ссылкой](https://example.com) и `кодом`.&#10;&#10;- [x] Чек-лист&#10;- [ ] Второй пункт"
+              placeholder="# Заголовок статьи&#10;&#10;Абзац с **жирным**, *курсивом*, [ссылкой](https://example.com) и `кодом`."
             ></textarea>
             <p class="import-hint">
               Поддерживаются заголовки, списки, чек-листы, цитаты, код, формулы, таблицы, изображения, спойлеры <code>:::details</code> и Telegram Rich HTML.
@@ -306,9 +354,28 @@
         </div>
       </div>
 
+      <!-- Модальное окно истории версий -->
+      <div id="revisions-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="revisions-modal-title">
+        <div class="modal__backdrop" data-close-modal="revisions"></div>
+        <div class="modal__panel">
+          <div class="modal__head">
+            <div>
+              <h2 id="revisions-modal-title" class="modal__title">История версий</h2>
+              <p class="modal__subtitle">Снимки создаются автоматически перед публикацией, обновлением и заменой импортом.</p>
+            </div>
+            <button id="btn-close-revisions" class="icon-btn" type="button" aria-label="Закрыть историю версий">✕</button>
+          </div>
+          <div class="section-bar" style="margin-bottom:0;">
+            <span class="field__label" style="margin-bottom:0;">Хранится до 30 последних снимков</span>
+            <button id="btn-create-revision" class="btn btn--secondary btn--sm" type="button">Сохранить снимок</button>
+          </div>
+          <div id="revisions-list" class="list-rows" style="margin-top:0;"></div>
+        </div>
+      </div>
+
       <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
     </div>
 
-    <script type="module" src="app.js?v=11"></script>
+    <script type="module" src="app.js?v=14"></script>
   </body>
 </html>

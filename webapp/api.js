@@ -32,7 +32,15 @@ async function request(path, options = {}) {
 
 export const api = {
   getMe: () => request("/api/me"),
-  listArticles: (limit = 50, offset = 0) => request(`/api/articles?limit=${limit}&offset=${offset}`),
+  listArticles: ({ limit = 50, offset = 0, status = "all", search = "" } = {}) => {
+    const params = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+      status,
+    });
+    if (search.trim()) params.set("search", search.trim());
+    return request(`/api/articles?${params.toString()}`);
+  },
   createArticle: (data) => request("/api/articles", { method: "POST", body: JSON.stringify(data) }),
   importNewArticle: (data) => request("/api/articles/import", { method: "POST", body: JSON.stringify(data) }),
   importIntoArticle: (id, data) =>
@@ -41,7 +49,20 @@ export const api = {
   updateArticle: (id, data) =>
     request(`/api/articles/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(data) }),
   deleteArticle: (id) => request(`/api/articles/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  restoreArticle: (id) => request(`/api/articles/${encodeURIComponent(id)}/restore`, { method: "POST" }),
+  deleteArticlePermanent: (id) =>
+    request(`/api/articles/${encodeURIComponent(id)}/permanent`, { method: "DELETE" }),
   duplicateArticle: (id) => request(`/api/articles/${encodeURIComponent(id)}/duplicate`, { method: "POST" }),
+  listRevisions: (id) => request(`/api/articles/${encodeURIComponent(id)}/revisions`),
+  createRevision: (id, reason = "manual") =>
+    request(`/api/articles/${encodeURIComponent(id)}/revisions`, {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }),
+  restoreRevision: (id, revId) =>
+    request(`/api/articles/${encodeURIComponent(id)}/revisions/${encodeURIComponent(revId)}/restore`, {
+      method: "POST",
+    }),
   compileArticle: (id, target = "channel") =>
     request(`/api/articles/${encodeURIComponent(id)}/compile`, {
       method: "POST",
@@ -53,6 +74,19 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  unlinkPublication: (pubId) =>
+    request(`/api/publications/${encodeURIComponent(pubId)}`, { method: "DELETE" }),
+  listScheduled: (articleId = "") => {
+    const qs = articleId ? `?article_id=${encodeURIComponent(articleId)}` : "";
+    return request(`/api/scheduled${qs}`);
+  },
+  scheduleArticle: (id, payload) =>
+    request(`/api/articles/${encodeURIComponent(id)}/schedule`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  cancelScheduled: (scheduleId) =>
+    request(`/api/scheduled/${encodeURIComponent(scheduleId)}`, { method: "DELETE" }),
   listChannels: () => request("/api/channels"),
   connectChannel: (identifier) =>
     request("/api/channels", { method: "POST", body: JSON.stringify({ identifier }) }),

@@ -1,10 +1,12 @@
-"""Сервис отправки предпросмотра, публикации и обновления нативных статей Telegram."""
+"""Публикация (direct / forward), мульти-канальное обновление, хэш контента и проверка прав."""
 
+import hashlib
+import json
 import logging
 from typing import Any
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import (
     BufferedInputFile,
     InputMediaAudio,
@@ -25,8 +27,36 @@ from storage import MediaStorage
 logger = logging.getLogger(__name__)
 
 
+def compute_content_hash(
+    compiled: CompiledArticle,
+    media_lookup: dict[str, dict[str, Any]],
+    article_settings: dict[str, Any],
+) -> str:
+    """Вычисляет детерминированный SHA-256 хэш статьи для защиты от лишних editMessageText."""
+    media_fingerprint = [
+        {
+            "id": ref.id,
+            "kind": ref.media_kind,
+            "file_id": media_lookup[ref.id].get("telegram_file_id"),
+            "storage_key": media_lookup[ref.id].get("storage_key"),
+        }
+        for ref in compiled.media_refs
+    ]
+    payload = json.dumps(
+        {
+            "html": compiled.html,
+            "media": media_fingerprint,
+            "is_rtl": bool(article_settings.get("is_rtl", False)),
+            "skip_entity_detection": bool(article_settings.get("skip_entity_detection", False)),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
 class TelegramPublisher:
-    """Формирует InputRichMessage (включая InputRichMessageMedia) и отправляет в Telegram."""
+    """Управляет компиляцией, отправкой превью, прямой/пересылочной публикацией и обновлением постов."""
 
     def __init__(self, bot: Bot, db: Database, storage: MediaStorage, settings: Settings) -> None:
         self._bot = bot
@@ -91,8 +121,14 @@ class TelegramPublisher:
             skip_entity_detection=bool(article_settings.get("skip_entity_detection", False)),
         )
 
-    async def verify_channel_access(self, user_id: int, channel_id: int) -> tuple[str, str]:
-        """Проверяет, что и пользователь, и бот имеют права публикации в канале."""
+    async def verify_channel_access(
+        self,
+        user_id: int,
+        channel_id: int,
+        *,
+        require_edit: bool = False,
+    ) -> tuple[str, str]:
+        """Проверяет права автора и бота на публикацию (и при необходимости — редактирование) в канале."""
         try:
             chat = await self._bot.get_chat(channel_id)
         except TelegramAPIError as exc:
@@ -112,11 +148,19 @@ class TelegramPublisher:
 
         if user_member.status not in {"creator", "administrator"}:
             raise ForbiddenError("Вы должны быть владельцем или администратором этого канала")
-        if user_member.status == "administrator" and not getattr(user_member, "can_post_messages", True):
-            raise ForbiddenError("У вас нет права публиковать сообщения в этом канале")
 
-        if bot_member.status != "administrator" or not getattr(bot_member, "can_post_messages", False):
-            raise ForbiddenError("Добавьте бота в администраторы канала с правом публикации сообщений")
+        if user_member.status == "administrator":
+            if not require_edit and not getattr(user_member, "can_post_messages", True):
+                raise ForbiddenError("У вас нет права публиковать сообщения в этом канале")
+            if require_edit and not getattr(user_member, "can_edit_messages", True):
+                raise ForbiddenError("У вас нет права редактировать сообщения в этом канале")
+
+        if bot_member.status != "administrator":
+            raise ForbiddenError("Добавьте бота в администраторы канала")
+        if not require_edit and not getattr(bot_member, "can_post_messages", False):
+            raise ForbiddenError("Выдайте боту право «Публикация сообщений» в канале")
+        if require_edit and not getattr(bot_member, "can_edit_messages", False):
+            raise ForbiddenError("Выдайте боту право «Редактирование сообщений» в канале")
 
         return chat.title or str(channel_id), chat.username or ""
 
@@ -142,45 +186,132 @@ class TelegramPublisher:
         *,
         disable_notification: bool = False,
         protect_content: bool = False,
-    ) -> Message:
-        """Публикует статью в указанный канал через sendRichMessage."""
-        await self.verify_channel_access(user_id, channel_id)
-        compiled, media_lookup = await self.compile_for_user(user_id, article, target="channel")
-        rich_msg = await self._to_input_rich_message(compiled, media_lookup, article.get("settings", {}))
+        delivery_mode: str = "direct",
+        save_revision: bool = True,
+    ) -> dict[str, Any]:
+        """Публикует статью напрямую (direct) либо пересылкой из лички (forward, для сохранения custom emoji)."""
+        if delivery_mode not in {"direct", "forward"}:
+            raise ValidationError("Недопустимый режим доставки")
+
+        channel_title, channel_username = await self.verify_channel_access(user_id, channel_id)
+        compile_target = "private" if delivery_mode == "forward" else "channel"
+        compiled, media_lookup = await self.compile_for_user(user_id, article, target=compile_target)
+        article_settings = article.get("settings", {})
+        rich_msg = await self._to_input_rich_message(compiled, media_lookup, article_settings)
+        content_hash = compute_content_hash(compiled, media_lookup, article_settings)
+
         try:
-            sent = await self._bot.send_rich_message(
-                chat_id=channel_id,
-                rich_message=rich_msg,
-                disable_notification=disable_notification,
-                protect_content=protect_content,
-            )
+            if delivery_mode == "forward":
+                # В личке Premium-владельца Telegram сохраняет custom emoji, затем бот пересылает в канал
+                preview_msg = await self._bot.send_rich_message(
+                    chat_id=user_id,
+                    rich_message=rich_msg,
+                    disable_notification=True,
+                )
+                sent = await self._bot.forward_message(
+                    chat_id=channel_id,
+                    from_chat_id=user_id,
+                    message_id=preview_msg.message_id,
+                    disable_notification=disable_notification,
+                    protect_content=protect_content,
+                )
+            else:
+                sent = await self._bot.send_rich_message(
+                    chat_id=channel_id,
+                    rich_message=rich_msg,
+                    disable_notification=disable_notification,
+                    protect_content=protect_content,
+                )
         except TelegramAPIError as exc:
-            logger.warning("Ошибка sendRichMessage (channel=%s): %s", channel_id, exc)
+            logger.warning("Ошибка публикации (channel=%s, mode=%s): %s", channel_id, delivery_mode, exc)
             raise TelegramPublishError(f"Telegram отклонил публикацию: {exc.message}") from exc
 
-        await self._db.mark_article_published(article["id"], user_id, channel_id, sent.message_id)
-        return sent
+        if save_revision:
+            await self._db.create_revision(
+                article_id=article["id"],
+                user_id=user_id,
+                title=article["title"],
+                blocks=article.get("blocks", []),
+                settings=article_settings,
+                reason="publish",
+            )
 
-    async def update_published_post(self, user_id: int, article: dict[str, Any]) -> Message:
-        """Обновляет ранее опубликованный пост через editMessageText(rich_message=...)."""
-        channel_id = article.get("published_channel_id")
-        message_id = article.get("published_message_id")
-        if not channel_id or not message_id:
-            raise ValidationError("Статья ещё не была опубликована в канал")
+        publication = await self._db.record_publication(
+            article_id=article["id"],
+            user_id=user_id,
+            channel_id=channel_id,
+            message_id=sent.message_id,
+            channel_title=channel_title,
+            channel_username=channel_username,
+            delivery_mode=delivery_mode,
+            content_hash=content_hash,
+        )
+        return {"status": "published", "message_id": sent.message_id, "publication": publication}
 
-        await self.verify_channel_access(user_id, int(channel_id))
+    async def update_publication(
+        self,
+        user_id: int,
+        article: dict[str, Any],
+        publication: dict[str, Any],
+        *,
+        save_revision: bool = True,
+    ) -> dict[str, Any]:
+        """Обновляет конкретную публикацию с защитой от message is not modified и удалённых постов."""
+        if publication.get("delivery_mode") == "forward":
+            raise ValidationError(
+                "Пересланный пост нельзя отредактировать в канале — опубликуйте новую версию."
+            )
+
+        channel_id = int(publication["channel_id"])
+        message_id = int(publication["message_id"])
+        await self.verify_channel_access(user_id, channel_id, require_edit=True)
+
         compiled, media_lookup = await self.compile_for_user(user_id, article, target="channel")
-        rich_msg = await self._to_input_rich_message(compiled, media_lookup, article.get("settings", {}))
+        article_settings = article.get("settings", {})
+        new_hash = compute_content_hash(compiled, media_lookup, article_settings)
+
+        if publication.get("content_hash") == new_hash and publication.get("status") == "active":
+            return {"status": "unchanged", "message_id": message_id, "publication": publication}
+
+        rich_msg = await self._to_input_rich_message(compiled, media_lookup, article_settings)
         try:
-            result = await self._bot.edit_message_text(
-                chat_id=int(channel_id),
-                message_id=int(message_id),
+            await self._bot.edit_message_text(
+                chat_id=channel_id,
+                message_id=message_id,
                 rich_message=rich_msg,
             )
-        except TelegramAPIError as exc:
+        except TelegramBadRequest as exc:
+            msg_lower = exc.message.lower()
+            if "message is not modified" in msg_lower:
+                updated_pub = await self._db.mark_publication_edited(publication["id"], user_id, new_hash)
+                return {"status": "unchanged", "message_id": message_id, "publication": updated_pub}
+            if "message to edit not found" in msg_lower or "message_id_invalid" in msg_lower:
+                await self._db.mark_publication_status(publication["id"], user_id, "deleted_remote")
+                raise TelegramPublishError(
+                    "Пост удалён в канале. Отвяжите публикацию или отправьте статью заново."
+                ) from exc
             logger.warning("Ошибка editMessageText(rich_message): %s", exc)
             raise TelegramPublishError(f"Не удалось обновить пост: {exc.message}") from exc
+        except TelegramAPIError as exc:
+            logger.warning("Ошибка Telegram при обновлении поста: %s", exc)
+            raise TelegramPublishError(f"Не удалось обновить пост: {exc.message}") from exc
 
-        if not isinstance(result, Message):
-            raise TelegramPublishError("Неожиданный ответ Telegram при обновлении поста")
-        return result
+        if save_revision:
+            await self._db.create_revision(
+                article_id=article["id"],
+                user_id=user_id,
+                title=article["title"],
+                blocks=article.get("blocks", []),
+                settings=article_settings,
+                reason="update",
+            )
+
+        updated_pub = await self._db.mark_publication_edited(publication["id"], user_id, new_hash)
+        return {"status": "updated", "message_id": message_id, "publication": updated_pub}
+
+    async def notify_user(self, user_id: int, text: str) -> None:
+        """Безопасно отправляет служебное уведомление автору (например, о выходе отложенного поста)."""
+        try:
+            await self._bot.send_message(chat_id=user_id, text=text)
+        except TelegramAPIError as exc:
+            logger.warning("Не удалось уведомить пользователя %s: %s", user_id, exc)

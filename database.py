@@ -1,4 +1,4 @@
-"""Асинхронный репозиторий Supabase PostgreSQL на базе пула asyncpg."""
+"""Асинхронный репозиторий Supabase PostgreSQL: статьи, корзина, версии, публикации, расписание, медиа и эмодзи."""
 
 import json
 import uuid
@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 
 import asyncpg
 
-from config import Settings
+from config import MAX_REVISIONS_PER_ARTICLE, Settings
 from exceptions import NotFoundError
 
 SCHEMA_STATEMENTS: tuple[str, ...] = (
@@ -22,13 +22,88 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         published_channel_id BIGINT,
         published_message_id BIGINT,
         published_at TIMESTAMPTZ,
+        deleted_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    "ALTER TABLE public.articles ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ",
+    """
+    CREATE INDEX IF NOT EXISTS idx_articles_user_updated
+        ON public.articles (user_id, updated_at DESC)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_articles_user_active_updated
+        ON public.articles (user_id, deleted_at, updated_at DESC)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS public.article_publications (
+        id TEXT PRIMARY KEY,
+        article_id TEXT NOT NULL REFERENCES public.articles (id) ON DELETE CASCADE,
+        user_id BIGINT NOT NULL,
+        channel_id BIGINT NOT NULL,
+        message_id BIGINT NOT NULL,
+        channel_title TEXT NOT NULL DEFAULT '',
+        channel_username TEXT NOT NULL DEFAULT '',
+        delivery_mode TEXT NOT NULL DEFAULT 'direct',
+        content_hash TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active',
+        published_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        last_edited_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (channel_id, message_id)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_publications_article
+        ON public.article_publications (article_id, published_at DESC)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_publications_user
+        ON public.article_publications (user_id, published_at DESC)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS public.scheduled_posts (
+        id TEXT PRIMARY KEY,
+        article_id TEXT NOT NULL REFERENCES public.articles (id) ON DELETE CASCADE,
+        user_id BIGINT NOT NULL,
+        channel_id BIGINT NOT NULL,
+        channel_title TEXT NOT NULL DEFAULT '',
+        scheduled_for TIMESTAMPTZ NOT NULL,
+        disable_notification BOOLEAN NOT NULL DEFAULT FALSE,
+        protect_content BOOLEAN NOT NULL DEFAULT FALSE,
+        delivery_mode TEXT NOT NULL DEFAULT 'direct',
+        status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        result_message_id BIGINT,
+        locked_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
     """,
     """
-    CREATE INDEX IF NOT EXISTS idx_articles_user_updated
-        ON public.articles (user_id, updated_at DESC)
+    CREATE INDEX IF NOT EXISTS idx_scheduled_due
+        ON public.scheduled_posts (status, scheduled_for ASC)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_scheduled_user
+        ON public.scheduled_posts (user_id, scheduled_for ASC)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS public.article_revisions (
+        id TEXT PRIMARY KEY,
+        article_id TEXT NOT NULL REFERENCES public.articles (id) ON DELETE CASCADE,
+        user_id BIGINT NOT NULL,
+        title TEXT NOT NULL,
+        blocks JSONB NOT NULL DEFAULT '[]'::jsonb,
+        settings JSONB NOT NULL DEFAULT '{}'::jsonb,
+        reason TEXT NOT NULL DEFAULT 'manual',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_revisions_article_created
+        ON public.article_revisions (article_id, created_at DESC)
     """,
     """
     CREATE TABLE IF NOT EXISTS public.channels (
@@ -98,7 +173,22 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     CREATE INDEX IF NOT EXISTS idx_emoji_items_custom_id
         ON public.custom_emoji_items (custom_emoji_id)
     """,
+    """
+    INSERT INTO public.article_publications (
+        id, article_id, user_id, channel_id, message_id, published_at, last_edited_at, status
+    )
+    SELECT
+        md5(a.id || ':' || a.published_channel_id::text || ':' || a.published_message_id::text),
+        a.id, a.user_id, a.published_channel_id, a.published_message_id,
+        COALESCE(a.published_at, a.updated_at), COALESCE(a.published_at, a.updated_at), 'active'
+    FROM public.articles a
+    WHERE a.published_channel_id IS NOT NULL AND a.published_message_id IS NOT NULL
+    ON CONFLICT (channel_id, message_id) DO NOTHING
+    """,
     "ALTER TABLE public.articles ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE public.article_publications ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE public.scheduled_posts ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE public.article_revisions ENABLE ROW LEVEL SECURITY",
     "ALTER TABLE public.channels ENABLE ROW LEVEL SECURITY",
     "ALTER TABLE public.media_assets ENABLE ROW LEVEL SECURITY",
     "ALTER TABLE public.custom_emoji_packs ENABLE ROW LEVEL SECURITY",
@@ -124,7 +214,7 @@ def _parse_jsonb(value: Any, fallback: Any) -> Any:
     return value
 
 
-def _new_article_id() -> str:
+def _new_hex_id() -> str:
     return uuid.uuid4().hex
 
 
@@ -133,7 +223,7 @@ def _new_media_id() -> str:
 
 
 class Database:
-    """Репозиторий статей, каналов, медиатеки и кастомных эмодзи-паков в Supabase."""
+    """Репозиторий Supabase PostgreSQL с транзакциями и без N+1."""
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
@@ -171,6 +261,7 @@ class Database:
 
     @staticmethod
     def _row_to_article(row: asyncpg.Record) -> dict[str, Any]:
+        keys = set(row.keys())
         return {
             "id": row["id"],
             "user_id": int(row["user_id"]),
@@ -180,8 +271,65 @@ class Database:
             "published_channel_id": int(row["published_channel_id"]) if row["published_channel_id"] is not None else None,
             "published_message_id": int(row["published_message_id"]) if row["published_message_id"] is not None else None,
             "published_at": _to_iso(row["published_at"]),
+            "deleted_at": _to_iso(row["deleted_at"]) if "deleted_at" in keys else None,
             "created_at": _to_iso(row["created_at"]),
             "updated_at": _to_iso(row["updated_at"]),
+            "publications_count": int(row["publications_count"]) if "publications_count" in keys else 0,
+            "scheduled_count": int(row["scheduled_count"]) if "scheduled_count" in keys else 0,
+            "has_unpublished_changes": bool(row["has_unpublished_changes"]) if "has_unpublished_changes" in keys else False,
+        }
+
+    @staticmethod
+    def _row_to_publication(row: asyncpg.Record) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "article_id": row["article_id"],
+            "user_id": int(row["user_id"]),
+            "channel_id": int(row["channel_id"]),
+            "message_id": int(row["message_id"]),
+            "channel_title": row["channel_title"],
+            "channel_username": row["channel_username"],
+            "delivery_mode": row["delivery_mode"],
+            "content_hash": row["content_hash"],
+            "status": row["status"],
+            "published_at": _to_iso(row["published_at"]),
+            "last_edited_at": _to_iso(row["last_edited_at"]),
+        }
+
+    @staticmethod
+    def _row_to_scheduled(row: asyncpg.Record) -> dict[str, Any]:
+        keys = set(row.keys())
+        return {
+            "id": row["id"],
+            "article_id": row["article_id"],
+            "article_title": row["article_title"] if "article_title" in keys else "",
+            "user_id": int(row["user_id"]),
+            "channel_id": int(row["channel_id"]),
+            "channel_title": row["channel_title"],
+            "scheduled_for": _to_iso(row["scheduled_for"]),
+            "disable_notification": bool(row["disable_notification"]),
+            "protect_content": bool(row["protect_content"]),
+            "delivery_mode": row["delivery_mode"],
+            "status": row["status"],
+            "attempts": int(row["attempts"]),
+            "last_error": row["last_error"],
+            "result_message_id": int(row["result_message_id"]) if row["result_message_id"] is not None else None,
+            "created_at": _to_iso(row["created_at"]),
+            "updated_at": _to_iso(row["updated_at"]),
+        }
+
+    @staticmethod
+    def _row_to_revision(row: asyncpg.Record) -> dict[str, Any]:
+        keys = set(row.keys())
+        return {
+            "id": row["id"],
+            "article_id": row["article_id"],
+            "title": row["title"],
+            "blocks": _parse_jsonb(row["blocks"], []) if "blocks" in keys else [],
+            "settings": _parse_jsonb(row["settings"], {}) if "settings" in keys else {},
+            "blocks_count": int(row["blocks_count"]) if "blocks_count" in keys else 0,
+            "reason": row["reason"],
+            "created_at": _to_iso(row["created_at"]),
         }
 
     @staticmethod
@@ -198,40 +346,148 @@ class Database:
             "created_at": _to_iso(row["created_at"]),
         }
 
-    # --- Статьи ---
+    # --- Статьи, поиск, фильтры, корзина ---
 
-    async def list_articles(self, user_id: int, *, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
-        async with self.pool.acquire() as conn:
-            total = int(
-                await conn.fetchval(
-                    "SELECT COUNT(*) FROM public.articles WHERE user_id = $1",
-                    user_id,
+    async def list_articles(
+        self,
+        user_id: int,
+        *,
+        limit: int,
+        offset: int,
+        status_filter: str = "all",
+        search: str = "",
+    ) -> tuple[list[dict[str, Any]], int]:
+        where_parts = ["a.user_id = $1"]
+        params: list[Any] = [user_id]
+
+        if status_filter == "trash":
+            where_parts.append("a.deleted_at IS NOT NULL")
+        else:
+            where_parts.append("a.deleted_at IS NULL")
+            if status_filter == "draft":
+                where_parts.append(
+                    "NOT EXISTS (SELECT 1 FROM public.article_publications p WHERE p.article_id = a.id AND p.status = 'active')"
                 )
-                or 0
-            )
-            rows = await conn.fetch(
-                """
-                SELECT * FROM public.articles
-                WHERE user_id = $1
-                ORDER BY updated_at DESC
-                LIMIT $2 OFFSET $3
-                """,
-                user_id,
-                limit,
-                offset,
-            )
+            elif status_filter == "published":
+                where_parts.append(
+                    "EXISTS (SELECT 1 FROM public.article_publications p WHERE p.article_id = a.id AND p.status = 'active')"
+                )
+            elif status_filter == "scheduled":
+                where_parts.append(
+                    "EXISTS (SELECT 1 FROM public.scheduled_posts s WHERE s.article_id = a.id AND s.status IN ('pending', 'sending'))"
+                )
+
+        cleaned_search = search.strip()
+        if cleaned_search:
+            params.append(f"%{cleaned_search}%")
+            where_parts.append(f"a.title ILIKE ${len(params)}")
+
+        where_sql = " AND ".join(where_parts)
+        count_sql = f"SELECT COUNT(*) FROM public.articles a WHERE {where_sql}"
+
+        limit_idx = len(params) + 1
+        offset_idx = len(params) + 2
+        list_sql = f"""
+            SELECT
+                a.*,
+                COALESCE(pub.active_count, 0) AS publications_count,
+                COALESCE(sch.pending_count, 0) AS scheduled_count,
+                CASE
+                    WHEN COALESCE(pub.active_count, 0) > 0 AND a.updated_at > pub.max_edited_at
+                    THEN TRUE
+                    ELSE FALSE
+                END AS has_unpublished_changes
+            FROM public.articles a
+            LEFT JOIN (
+                SELECT article_id,
+                       COUNT(*) FILTER (WHERE status = 'active') AS active_count,
+                       MAX(last_edited_at) FILTER (WHERE status = 'active') AS max_edited_at
+                FROM public.article_publications
+                GROUP BY article_id
+            ) pub ON pub.article_id = a.id
+            LEFT JOIN (
+                SELECT article_id,
+                       COUNT(*) FILTER (WHERE status IN ('pending', 'sending')) AS pending_count
+                FROM public.scheduled_posts
+                GROUP BY article_id
+            ) sch ON sch.article_id = a.id
+            WHERE {where_sql}
+            ORDER BY COALESCE(a.deleted_at, a.updated_at) DESC
+            LIMIT ${limit_idx} OFFSET ${offset_idx}
+        """
+
+        async with self.pool.acquire() as conn:
+            total = int(await conn.fetchval(count_sql, *params) or 0)
+            rows = await conn.fetch(list_sql, *params, limit, offset)
         return [self._row_to_article(row) for row in rows], total
 
-    async def get_article(self, article_id: str, user_id: int) -> dict[str, Any]:
+    async def get_article(
+        self,
+        article_id: str,
+        user_id: int,
+        *,
+        include_deleted: bool = False,
+        include_relations: bool = False,
+    ) -> dict[str, Any]:
+        deleted_clause = "" if include_deleted else "AND a.deleted_at IS NULL"
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
-                "SELECT * FROM public.articles WHERE id = $1 AND user_id = $2",
+                f"""
+                SELECT
+                    a.*,
+                    COALESCE(pub.active_count, 0) AS publications_count,
+                    COALESCE(sch.pending_count, 0) AS scheduled_count,
+                    CASE
+                        WHEN COALESCE(pub.active_count, 0) > 0 AND a.updated_at > pub.max_edited_at
+                        THEN TRUE
+                        ELSE FALSE
+                    END AS has_unpublished_changes
+                FROM public.articles a
+                LEFT JOIN (
+                    SELECT article_id,
+                           COUNT(*) FILTER (WHERE status = 'active') AS active_count,
+                           MAX(last_edited_at) FILTER (WHERE status = 'active') AS max_edited_at
+                    FROM public.article_publications
+                    GROUP BY article_id
+                ) pub ON pub.article_id = a.id
+                LEFT JOIN (
+                    SELECT article_id,
+                           COUNT(*) FILTER (WHERE status IN ('pending', 'sending')) AS pending_count
+                    FROM public.scheduled_posts
+                    GROUP BY article_id
+                ) sch ON sch.article_id = a.id
+                WHERE a.id = $1 AND a.user_id = $2 {deleted_clause}
+                """,
                 article_id,
                 user_id,
             )
-        if row is None:
-            raise NotFoundError("Статья не найдена")
-        return self._row_to_article(row)
+            if row is None:
+                raise NotFoundError("Статья не найдена")
+            article = self._row_to_article(row)
+            if include_relations:
+                pub_rows = await conn.fetch(
+                    """
+                    SELECT * FROM public.article_publications
+                    WHERE article_id = $1 AND user_id = $2
+                    ORDER BY published_at DESC
+                    """,
+                    article_id,
+                    user_id,
+                )
+                sch_rows = await conn.fetch(
+                    """
+                    SELECT s.*, a.title AS article_title
+                    FROM public.scheduled_posts s
+                    JOIN public.articles a ON a.id = s.article_id
+                    WHERE s.article_id = $1 AND s.user_id = $2 AND s.status IN ('pending', 'sending', 'failed')
+                    ORDER BY s.scheduled_for ASC
+                    """,
+                    article_id,
+                    user_id,
+                )
+                article["publications"] = [self._row_to_publication(r) for r in pub_rows]
+                article["scheduled_posts"] = [self._row_to_scheduled(r) for r in sch_rows]
+        return article
 
     async def create_article(
         self,
@@ -240,7 +496,7 @@ class Database:
         blocks: list[dict[str, Any]],
         settings: dict[str, Any],
     ) -> dict[str, Any]:
-        article_id = _new_article_id()
+        article_id = _new_hex_id()
         now = _utc_now()
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
@@ -273,7 +529,7 @@ class Database:
                 """
                 UPDATE public.articles
                 SET title = $1, blocks = $2::jsonb, settings = $3::jsonb, updated_at = $4
-                WHERE id = $5 AND user_id = $6
+                WHERE id = $5 AND user_id = $6 AND deleted_at IS NULL
                 RETURNING *
                 """,
                 title,
@@ -285,9 +541,56 @@ class Database:
             )
         if row is None:
             raise NotFoundError("Статья не найдена")
-        return self._row_to_article(row)
+        return await self.get_article(article_id, user_id, include_relations=True)
 
-    async def delete_article(self, article_id: str, user_id: int) -> None:
+    async def soft_delete_article(self, article_id: str, user_id: int) -> None:
+        now = _utc_now()
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                deleted_id = await conn.fetchval(
+                    """
+                    UPDATE public.articles
+                    SET deleted_at = $1, updated_at = $1
+                    WHERE id = $2 AND user_id = $3 AND deleted_at IS NULL
+                    RETURNING id
+                    """,
+                    now,
+                    article_id,
+                    user_id,
+                )
+                if deleted_id is None:
+                    raise NotFoundError("Статья не найдена")
+                # Отменяем отложенные публикации статьи, перемещённой в корзину
+                await conn.execute(
+                    """
+                    UPDATE public.scheduled_posts
+                    SET status = 'cancelled', updated_at = $1
+                    WHERE article_id = $2 AND user_id = $3 AND status = 'pending'
+                    """,
+                    now,
+                    article_id,
+                    user_id,
+                )
+
+    async def restore_article(self, article_id: str, user_id: int) -> dict[str, Any]:
+        now = _utc_now()
+        async with self.pool.acquire() as conn:
+            restored_id = await conn.fetchval(
+                """
+                UPDATE public.articles
+                SET deleted_at = NULL, updated_at = $1
+                WHERE id = $2 AND user_id = $3 AND deleted_at IS NOT NULL
+                RETURNING id
+                """,
+                now,
+                article_id,
+                user_id,
+            )
+        if restored_id is None:
+            raise NotFoundError("Статья не найдена в корзине")
+        return await self.get_article(article_id, user_id, include_relations=True)
+
+    async def delete_article_permanent(self, article_id: str, user_id: int) -> None:
         async with self.pool.acquire() as conn:
             deleted_id = await conn.fetchval(
                 "DELETE FROM public.articles WHERE id = $1 AND user_id = $2 RETURNING id",
@@ -296,6 +599,22 @@ class Database:
             )
         if deleted_id is None:
             raise NotFoundError("Статья не найдена")
+
+    async def purge_expired_trash(self, retention_days: int) -> int:
+        async with self.pool.acquire() as conn:
+            result = await conn.execute(
+                """
+                DELETE FROM public.articles
+                WHERE deleted_at IS NOT NULL
+                  AND deleted_at < NOW() - make_interval(days => $1::int)
+                """,
+                retention_days,
+            )
+        # asyncpg возвращает строку вида "DELETE N"
+        try:
+            return int(result.split()[-1])
+        except (ValueError, IndexError):
+            return 0
 
     async def duplicate_article(self, article_id: str, user_id: int) -> dict[str, Any]:
         source = await self.get_article(article_id, user_id)
@@ -306,34 +625,418 @@ class Database:
             settings=source["settings"],
         )
 
-    async def mark_article_published(
+    # --- Мульти-публикации ---
+
+    async def record_publication(
         self,
+        *,
         article_id: str,
         user_id: int,
         channel_id: int,
         message_id: int,
+        channel_title: str,
+        channel_username: str,
+        delivery_mode: str,
+        content_hash: str,
     ) -> dict[str, Any]:
+        pub_id = _new_hex_id()
+        now = _utc_now()
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    """
+                    INSERT INTO public.article_publications (
+                        id, article_id, user_id, channel_id, message_id,
+                        channel_title, channel_username, delivery_mode, content_hash,
+                        status, published_at, last_edited_at
+                    )
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active', $10, $10)
+                    RETURNING *
+                    """,
+                    pub_id,
+                    article_id,
+                    user_id,
+                    channel_id,
+                    message_id,
+                    channel_title,
+                    channel_username,
+                    delivery_mode,
+                    content_hash,
+                    now,
+                )
+                # Поддерживаем старые сводные поля на articles для обратной совместимости
+                await conn.execute(
+                    """
+                    UPDATE public.articles
+                    SET published_channel_id = $1,
+                        published_message_id = $2,
+                        published_at = $3
+                    WHERE id = $4 AND user_id = $5
+                    """,
+                    channel_id,
+                    message_id,
+                    now,
+                    article_id,
+                    user_id,
+                )
+        return self._row_to_publication(row)
+
+    async def list_publications(self, article_id: str, user_id: int) -> list[dict[str, Any]]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT * FROM public.article_publications
+                WHERE article_id = $1 AND user_id = $2
+                ORDER BY published_at DESC
+                """,
+                article_id,
+                user_id,
+            )
+        return [self._row_to_publication(r) for r in rows]
+
+    async def get_publication(self, publication_id: str, user_id: int) -> dict[str, Any]:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT * FROM public.article_publications WHERE id = $1 AND user_id = $2",
+                publication_id,
+                user_id,
+            )
+        if row is None:
+            raise NotFoundError("Публикация не найдена")
+        return self._row_to_publication(row)
+
+    async def mark_publication_edited(self, publication_id: str, user_id: int, content_hash: str) -> dict[str, Any]:
         now = _utc_now()
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
                 """
-                UPDATE public.articles
-                SET published_channel_id = $1,
-                    published_message_id = $2,
-                    published_at = $3,
-                    updated_at = $3
-                WHERE id = $4 AND user_id = $5
+                UPDATE public.article_publications
+                SET last_edited_at = $1, content_hash = $2, status = 'active'
+                WHERE id = $3 AND user_id = $4
                 RETURNING *
                 """,
+                now,
+                content_hash,
+                publication_id,
+                user_id,
+            )
+        if row is None:
+            raise NotFoundError("Публикация не найдена")
+        return self._row_to_publication(row)
+
+    async def mark_publication_status(self, publication_id: str, user_id: int, status: str) -> None:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE public.article_publications SET status = $1 WHERE id = $2 AND user_id = $3",
+                status,
+                publication_id,
+                user_id,
+            )
+
+    async def delete_publication(self, publication_id: str, user_id: int) -> None:
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    """
+                    DELETE FROM public.article_publications
+                    WHERE id = $1 AND user_id = $2
+                    RETURNING article_id
+                    """,
+                    publication_id,
+                    user_id,
+                )
+                if row is None:
+                    raise NotFoundError("Публикация не найдена")
+                latest = await conn.fetchrow(
+                    """
+                    SELECT channel_id, message_id, published_at
+                    FROM public.article_publications
+                    WHERE article_id = $1 AND user_id = $2 AND status = 'active'
+                    ORDER BY published_at DESC
+                    LIMIT 1
+                    """,
+                    row["article_id"],
+                    user_id,
+                )
+                if latest is None:
+                    await conn.execute(
+                        """
+                        UPDATE public.articles
+                        SET published_channel_id = NULL, published_message_id = NULL, published_at = NULL
+                        WHERE id = $1 AND user_id = $2
+                        """,
+                        row["article_id"],
+                        user_id,
+                    )
+                else:
+                    await conn.execute(
+                        """
+                        UPDATE public.articles
+                        SET published_channel_id = $1, published_message_id = $2, published_at = $3
+                        WHERE id = $4 AND user_id = $5
+                        """,
+                        latest["channel_id"],
+                        latest["message_id"],
+                        latest["published_at"],
+                        row["article_id"],
+                        user_id,
+                    )
+
+    # --- Отложенный постинг ---
+
+    async def create_scheduled_post(
+        self,
+        *,
+        article_id: str,
+        user_id: int,
+        channel_id: int,
+        channel_title: str,
+        scheduled_for: datetime,
+        disable_notification: bool,
+        protect_content: bool,
+        delivery_mode: str,
+    ) -> dict[str, Any]:
+        sid = _new_hex_id()
+        now = _utc_now()
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                INSERT INTO public.scheduled_posts (
+                    id, article_id, user_id, channel_id, channel_title, scheduled_for,
+                    disable_notification, protect_content, delivery_mode, status,
+                    attempts, created_at, updated_at
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', 0, $10, $10)
+                RETURNING *
+                """,
+                sid,
+                article_id,
+                user_id,
                 channel_id,
+                channel_title,
+                scheduled_for,
+                disable_notification,
+                protect_content,
+                delivery_mode,
+                now,
+            )
+        return self._row_to_scheduled(row)
+
+    async def list_scheduled_posts(
+        self,
+        user_id: int,
+        *,
+        article_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        async with self.pool.acquire() as conn:
+            if article_id:
+                rows = await conn.fetch(
+                    """
+                    SELECT s.*, a.title AS article_title
+                    FROM public.scheduled_posts s
+                    JOIN public.articles a ON a.id = s.article_id
+                    WHERE s.user_id = $1 AND s.article_id = $2
+                      AND s.status IN ('pending', 'sending', 'failed')
+                    ORDER BY s.scheduled_for ASC
+                    """,
+                    user_id,
+                    article_id,
+                )
+            else:
+                rows = await conn.fetch(
+                    """
+                    SELECT s.*, a.title AS article_title
+                    FROM public.scheduled_posts s
+                    JOIN public.articles a ON a.id = s.article_id
+                    WHERE s.user_id = $1 AND s.status IN ('pending', 'sending', 'failed')
+                    ORDER BY s.scheduled_for ASC
+                    """,
+                    user_id,
+                )
+        return [self._row_to_scheduled(r) for r in rows]
+
+    async def cancel_scheduled_post(self, schedule_id: str, user_id: int) -> None:
+        now = _utc_now()
+        async with self.pool.acquire() as conn:
+            deleted_id = await conn.fetchval(
+                """
+                UPDATE public.scheduled_posts
+                SET status = 'cancelled', updated_at = $1
+                WHERE id = $2 AND user_id = $3 AND status IN ('pending', 'failed')
+                RETURNING id
+                """,
+                now,
+                schedule_id,
+                user_id,
+            )
+        if deleted_id is None:
+            raise NotFoundError("Отложенная публикация не найдена или уже выполняется")
+
+    async def recover_stale_scheduled_locks(self, lock_timeout_seconds: int) -> int:
+        async with self.pool.acquire() as conn:
+            result = await conn.execute(
+                """
+                UPDATE public.scheduled_posts
+                SET status = 'pending', locked_at = NULL, updated_at = NOW()
+                WHERE status = 'sending'
+                  AND locked_at IS NOT NULL
+                  AND locked_at < NOW() - make_interval(secs => $1::int)
+                """,
+                lock_timeout_seconds,
+            )
+        try:
+            return int(result.split()[-1])
+        except (ValueError, IndexError):
+            return 0
+
+    async def claim_due_scheduled_posts(self, batch_size: int) -> list[dict[str, Any]]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                UPDATE public.scheduled_posts
+                SET status = 'sending',
+                    locked_at = NOW(),
+                    attempts = attempts + 1,
+                    updated_at = NOW()
+                WHERE id IN (
+                    SELECT s.id
+                    FROM public.scheduled_posts s
+                    JOIN public.articles a ON a.id = s.article_id
+                    WHERE s.status = 'pending'
+                      AND s.scheduled_for <= NOW()
+                      AND a.deleted_at IS NULL
+                    ORDER BY s.scheduled_for ASC
+                    LIMIT $1
+                    FOR UPDATE SKIP LOCKED
+                )
+                RETURNING *
+                """,
+                batch_size,
+            )
+        return [self._row_to_scheduled(r) for r in rows]
+
+    async def mark_scheduled_sent(self, schedule_id: str, message_id: int) -> None:
+        now = _utc_now()
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """
+                UPDATE public.scheduled_posts
+                SET status = 'sent',
+                    result_message_id = $1,
+                    last_error = NULL,
+                    locked_at = NULL,
+                    updated_at = $2
+                WHERE id = $3
+                """,
                 message_id,
                 now,
+                schedule_id,
+            )
+
+    async def mark_scheduled_retry_or_failed(
+        self,
+        schedule_id: str,
+        *,
+        error_message: str,
+        final_fail: bool,
+    ) -> None:
+        now = _utc_now()
+        next_status = "failed" if final_fail else "pending"
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """
+                UPDATE public.scheduled_posts
+                SET status = $1,
+                    last_error = $2,
+                    locked_at = NULL,
+                    updated_at = $3
+                WHERE id = $4
+                """,
+                next_status,
+                error_message[:500],
+                now,
+                schedule_id,
+            )
+
+    # --- История версий ---
+
+    async def create_revision(
+        self,
+        *,
+        article_id: str,
+        user_id: int,
+        title: str,
+        blocks: list[dict[str, Any]],
+        settings: dict[str, Any],
+        reason: str = "manual",
+    ) -> dict[str, Any]:
+        rev_id = _new_hex_id()
+        now = _utc_now()
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    """
+                    INSERT INTO public.article_revisions (
+                        id, article_id, user_id, title, blocks, settings, reason, created_at
+                    )
+                    VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8)
+                    RETURNING id, article_id, title, reason, created_at,
+                              jsonb_array_length(blocks) AS blocks_count
+                    """,
+                    rev_id,
+                    article_id,
+                    user_id,
+                    title,
+                    json.dumps(blocks, ensure_ascii=False),
+                    json.dumps(settings, ensure_ascii=False),
+                    reason,
+                    now,
+                )
+                await conn.execute(
+                    """
+                    DELETE FROM public.article_revisions
+                    WHERE article_id = $1 AND id NOT IN (
+                        SELECT id FROM public.article_revisions
+                        WHERE article_id = $1
+                        ORDER BY created_at DESC, id DESC
+                        LIMIT $2
+                    )
+                    """,
+                    article_id,
+                    MAX_REVISIONS_PER_ARTICLE,
+                )
+        return self._row_to_revision(row)
+
+    async def list_revisions(self, article_id: str, user_id: int) -> list[dict[str, Any]]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT id, article_id, title, reason, created_at,
+                       jsonb_array_length(blocks) AS blocks_count
+                FROM public.article_revisions
+                WHERE article_id = $1 AND user_id = $2
+                ORDER BY created_at DESC, id DESC
+                """,
+                article_id,
+                user_id,
+            )
+        return [self._row_to_revision(r) for r in rows]
+
+    async def get_revision(self, revision_id: str, article_id: str, user_id: int) -> dict[str, Any]:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT *, jsonb_array_length(blocks) AS blocks_count
+                FROM public.article_revisions
+                WHERE id = $1 AND article_id = $2 AND user_id = $3
+                """,
+                revision_id,
                 article_id,
                 user_id,
             )
         if row is None:
-            raise NotFoundError("Статья не найдена")
-        return self._row_to_article(row)
+            raise NotFoundError("Версия статьи не найдена")
+        return self._row_to_revision(row)
 
     # --- Каналы ---
 

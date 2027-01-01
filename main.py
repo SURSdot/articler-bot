@@ -1,4 +1,4 @@
-"""Точка входа: FastAPI + Supabase + Bot + Render relay + фоновый keep-alive для Render."""
+"""Точка входа: FastAPI + Supabase + Bot + Scheduler + Keep-alive + Render relay."""
 
 import asyncio
 import logging
@@ -19,10 +19,11 @@ from api import create_api_app
 from bot_handlers import create_bot_router
 from config import DEFAULT_STORAGE_USER_AGENT, HEADER_PROXY_SECRET, Settings, get_settings
 from database import Database
+from emoji_service import EmojiService
 from keepalive import run_keepalive_loop
+from scheduler import run_scheduler_loop
 from storage import create_media_storage
 from telegram_publisher import TelegramPublisher
-from emoji_service import EmojiService
 
 logging.basicConfig(
     level=logging.INFO,
@@ -91,10 +92,10 @@ async def _configure_bot_ui(bot: Bot, webapp_url: str) -> None:
             BotCommand(command="new", description="Создать новую статью"),
             BotCommand(command="channels", description="Мои подключённые каналы"),
             BotCommand(command="connect", description="Подключить канал по @username"),
-            BotCommand(command="help", description="Справка"),
             BotCommand(command="addemoji", description="Добавить пак кастомных эмодзи"),
             BotCommand(command="emojis", description="Мои паки эмодзи"),
             BotCommand(command="delemoji", description="Удалить пак эмодзи"),
+            BotCommand(command="help", description="Справка"),
         ]
     )
     await bot.set_chat_menu_button(
@@ -133,8 +134,7 @@ def build_application() -> FastAPI:
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await db.connect()
         await storage.startup()
-        polling_task: asyncio.Task[None] | None = None
-        keepalive_task: asyncio.Task[None] | None = None
+        background_tasks: list[asyncio.Task[None]] = []
         try:
             await _configure_bot_ui(bot, settings.webapp_url)
             if settings.bot_mode == "webhook":
@@ -149,28 +149,35 @@ def build_application() -> FastAPI:
                 logger.info("Webhook установлен через прокси: %s", webhook_url)
             else:
                 await bot.delete_webhook(drop_pending_updates=True)
-                polling_task = asyncio.create_task(
-                    dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+                background_tasks.append(
+                    asyncio.create_task(
+                        dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+                    )
                 )
                 logger.info("Бот запущен в режиме long-polling")
 
+            if settings.scheduler_enabled:
+                background_tasks.append(asyncio.create_task(run_scheduler_loop(db, publisher)))
+
             if settings.render_keepalive_interval_seconds > 0:
-                keepalive_task = asyncio.create_task(
-                    run_keepalive_loop(
-                        url=settings.resolved_keepalive_url,
-                        interval_seconds=settings.render_keepalive_interval_seconds,
-                        timeout_seconds=settings.render_keepalive_timeout_seconds,
+                background_tasks.append(
+                    asyncio.create_task(
+                        run_keepalive_loop(
+                            url=settings.resolved_keepalive_url,
+                            interval_seconds=settings.render_keepalive_interval_seconds,
+                            timeout_seconds=settings.render_keepalive_timeout_seconds,
+                        )
                     )
                 )
             yield
         finally:
-            for task in (keepalive_task, polling_task):
-                if task is not None:
-                    task.cancel()
-                    try:
-                        await task
-                    except asyncio.CancelledError:
-                        pass
+            for task in background_tasks:
+                task.cancel()
+            for task in background_tasks:
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
             await bot.session.close()
             await storage.shutdown()
             await db.close()
@@ -183,8 +190,8 @@ def build_application() -> FastAPI:
         bot=bot,
         dp=dp,
         publisher=publisher,
-        lifespan=lifespan,
         emoji_service=emoji_service,
+        lifespan=lifespan,
     )
 
 
