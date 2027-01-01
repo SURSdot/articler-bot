@@ -38,6 +38,7 @@ export const api = {
     const params = new URLSearchParams({ start: startIso, end: endIso });
     return request(`/api/calendar?${params.toString()}`);
   },
+  listBookmarks: () => request("/api/bookmarks"),
   listArticles: ({ limit = 50, offset = 0, status = "all", search = "" } = {}) => {
     const params = new URLSearchParams({ limit: String(limit), offset: String(offset), status });
     if (search.trim()) params.set("search", search.trim());
@@ -48,6 +49,7 @@ export const api = {
   importIntoArticle: (id, data) =>
     request(`/api/articles/${encodeURIComponent(id)}/import`, { method: "POST", body: JSON.stringify(data) }),
   getArticle: (id) => request(`/api/articles/${encodeURIComponent(id)}`),
+  getArticleAnalytics: (id) => request(`/api/articles/${encodeURIComponent(id)}/analytics`),
   updateArticle: (id, data) =>
     request(`/api/articles/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(data) }),
   deleteArticle: (id) => request(`/api/articles/${encodeURIComponent(id)}`, { method: "DELETE" }),

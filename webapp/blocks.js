@@ -1,4 +1,4 @@
-/** Каталог блоков статьи (включая GIF-анимации), конвертер типов текстовых блоков и безопасный предпросмотр. */
+/** Каталог блоков статьи (включая интерактивные виджеты и GIF), конвертер текстовых блоков и безопасный предпросмотр. */
 
 import { applyEmojiContrast } from "./emoji_picker.js?v=13";
 
@@ -21,9 +21,11 @@ export const BLOCK_CATALOG = [
   { type: "document", label: "Документ" },
   { type: "collage", label: "Коллаж" },
   { type: "slideshow", label: "Слайд-шоу" },
-  { type: "math", label: "Формула" },
   { type: "map", label: "Карта" },
   { type: "buttons", label: "Кнопки" },
+  { type: "widget:bookmark", label: "Виджет: В закладки" },
+  { type: "widget:quiz", label: "Виджет: Мини-квиз" },
+  { type: "widget:cta", label: "Виджет: Лид-кнопка" },
   { type: "divider", label: "Разделитель" },
   { type: "footer", label: "Подвал" },
 ];
@@ -41,9 +43,70 @@ export const CODE_LANGUAGES = [
   "bash", "html", "css", "go", "rust", "java", "kotlin", "swift",
 ];
 
+export function newWidgetId() {
+  const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+  let out = "";
+  if (globalThis.crypto?.getRandomValues) {
+    const arr = new Uint8Array(6);
+    globalThis.crypto.getRandomValues(arr);
+    for (const b of arr) out += alphabet[b % alphabet.length];
+    return out;
+  }
+  for (let i = 0; i < 6; i += 1) {
+    out += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return out;
+}
+
 export const getBlockLabel = (type) => BLOCK_CATALOG.find((i) => i.type === type)?.label || type;
 
+export function getBlockTitle(block) {
+  if (!block) return "";
+  if (block.type === "widget") {
+    return getBlockLabel(`widget:${block.widget_kind || "bookmark"}`);
+  }
+  return getBlockLabel(block.type);
+}
+
 export function createDefaultBlock(type) {
+  if (type === "widget:bookmark") {
+    return {
+      type: "widget",
+      widget_kind: "bookmark",
+      widget_id: newWidgetId(),
+      align: "center",
+      style: "primary",
+      label: "Сохранить в закладки",
+      reply_text: "Статья сохранена в личный чат с ботом!",
+    };
+  }
+  if (type === "widget:quiz") {
+    return {
+      type: "widget",
+      widget_kind: "quiz",
+      widget_id: newWidgetId(),
+      align: "center",
+      style: "default",
+      question: "Какой вариант выберете?",
+      options: [
+        { text: "Вариант А", reply_text: "Вы выбрали вариант А!" },
+        { text: "Вариант Б", reply_text: "Вы выбрали вариант Б!" },
+      ],
+    };
+  }
+  if (type === "widget:cta") {
+    return {
+      type: "widget",
+      widget_kind: "cta",
+      widget_id: newWidgetId(),
+      align: "center",
+      style: "primary",
+      label: "Получить чек-лист",
+      reply_text: "Готово! Заявка учтена.",
+      dm_text: "",
+    };
+  }
+
   switch (type) {
     case "heading": return { type, level: 2, text: "", anchor: "" };
     case "paragraph": return { type, text: "" };
@@ -65,7 +128,7 @@ export function createDefaultBlock(type) {
     case "collage":
     case "slideshow": return { type, caption: "", credit: "", items: [{ kind: "photo", media_id: "", url: "", spoiler: false }] };
     case "map": return { type, lat: 43.238949, long: 76.889709, zoom: 14 };
-    case "buttons": return { type, align: "center", buttons: [{ text: "Открыть ссылку", button_type: "url", style: "primary", value: "https://" }] };
+    case "buttons": return { type, widget_id: newWidgetId(), align: "center", buttons: [{ text: "Открыть ссылку", button_type: "url", style: "primary", value: "https://" }] };
     case "divider": return { type };
     case "footer": return { type, text: "" };
     default: return { type: "paragraph", text: "" };

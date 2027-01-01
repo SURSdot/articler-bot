@@ -1,4 +1,4 @@
-"""FastAPI REST API (настройки профиля/таймзоны/переменных, календарь, пропагация сниппетов в статьи и шаблоны)."""
+"""FastAPI REST API (Этап 3: аналитика кликов, закладки, настройки, календарь, шаблоны, медиа и эмодзи)."""
 
 import asyncio
 import hmac
@@ -157,7 +157,7 @@ def create_api_app(
     emoji_service: EmojiService,
     lifespan: Any = None,
 ) -> FastAPI:
-    app = FastAPI(title="Articler API", version="2.3.0", lifespan=lifespan)
+    app = FastAPI(title="Articler API", version="3.0.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def proxy_auth_middleware(request: Request, call_next: Any) -> Any:
@@ -248,7 +248,7 @@ def create_api_app(
             },
         }
 
-    # --- Настройки профиля (часовой пояс и умные переменные) ---
+    # --- Настройки и календарь ---
 
     @app.get("/api/settings")
     async def get_user_settings(user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
@@ -261,39 +261,32 @@ def create_api_app(
             ZoneInfo(tz_name)
         except ZoneInfoNotFoundError as exc:
             raise ValidationError(f"Неизвестный часовой пояс IANA: {tz_name}") from exc
-
         if len(payload.variables) > MAX_CUSTOM_VARIABLES:
             raise ValidationError(f"Можно сохранить не более {MAX_CUSTOM_VARIABLES} переменных")
-
         cleaned_vars: dict[str, str] = {}
         for raw_key, raw_val in payload.variables.items():
             key = raw_key.strip()
             if not VAR_KEY_PATTERN.match(key):
-                raise ValidationError(f"Некорректное имя переменной '{key}' (разрешены латиница, цифры и _)")
+                raise ValidationError(f"Некорректное имя переменной '{key}'")
             val = str(raw_val).strip()
             if len(val) > MAX_CUSTOM_VAR_VALUE_LEN:
                 raise ValidationError(f"Значение переменной '{key}' длиннее {MAX_CUSTOM_VAR_VALUE_LEN} символов")
             cleaned_vars[key] = val
-
-        saved = await db.upsert_user_settings(user.id, tz_name, cleaned_vars)
-        return {"ok": True, "settings": saved}
-
-    # --- Контент-календарь ---
+        return {"ok": True, "settings": await db.upsert_user_settings(user.id, tz_name, cleaned_vars)}
 
     @app.get("/api/calendar")
-    async def get_calendar(
-        start: datetime = Query(...),
-        end: datetime = Query(...),
-        user: TelegramUser = Depends(current_user),
-    ) -> dict[str, Any]:
+    async def get_calendar(start: datetime = Query(...), end: datetime = Query(...), user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         start_utc = (start if start.tzinfo else start.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
         end_utc = (end if end.tzinfo else end.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
         if end_utc < start_utc or (end_utc - start_utc).days > 93:
-            raise ValidationError("Некорректный диапазон календаря (допустимо до 93 дней)")
-        data = await db.list_calendar_items(user.id, start_utc, end_utc)
-        return {"ok": True, **data}
+            raise ValidationError("Некорректный диапазон календаря")
+        return {"ok": True, **(await db.list_calendar_items(user.id, start_utc, end_utc))}
 
-    # --- Статьи ---
+    @app.get("/api/bookmarks")
+    async def list_bookmarks(user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        return {"ok": True, "items": await db.list_user_bookmarks(user.id)}
+
+    # --- Статьи и аналитика ---
 
     @app.get("/api/articles")
     async def list_articles(
@@ -325,6 +318,10 @@ def create_api_app(
     @app.get("/api/articles/{article_id}")
     async def get_article(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         return {"ok": True, "article": await db.get_article(article_id, user.id, include_relations=True)}
+
+    @app.get("/api/articles/{article_id}/analytics")
+    async def get_article_analytics(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        return {"ok": True, "analytics": await db.get_article_analytics(article_id, user.id)}
 
     @app.put("/api/articles/{article_id}")
     async def update_article(article_id: str, payload: ArticleUpdatePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
@@ -374,13 +371,7 @@ def create_api_app(
         stats = {"articles": 0, "templates": 0, "total": 0}
         if payload.propagate and updated["kind"] == "snippet":
             stats = await db.propagate_snippet_to_targets(snippet_id=snippet_id, user_id=user.id, new_blocks=updated["blocks"])
-        return {
-            "ok": True,
-            "item": updated,
-            "propagated_count": stats["total"],
-            "propagated_articles": stats["articles"],
-            "propagated_templates": stats["templates"],
-        }
+        return {"ok": True, "item": updated, "propagated_count": stats["total"], "propagated_articles": stats["articles"], "propagated_templates": stats["templates"]}
 
     @app.delete("/api/snippets/{snippet_id}")
     async def delete_snippet(snippet_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
@@ -421,11 +412,7 @@ def create_api_app(
             ch_title, ch_username = channels[0]["title"], channels[0].get("username", "")
 
         compiled, _ = await publisher.compile_for_user(
-            user.id,
-            await db.get_article(article_id, user.id),
-            target=payload.target,
-            channel_title=ch_title,
-            channel_username=ch_username,
+            user.id, await db.get_article(article_id, user.id), target=payload.target, channel_title=ch_title, channel_username=ch_username,
         )
         return {"ok": True, "html": compiled.html, "plain_text_len": compiled.plain_text_len, "block_count": compiled.block_count, "media_count": len(compiled.media_refs), "warnings": compiled.warnings}
 
@@ -485,13 +472,7 @@ def create_api_app(
         if scheduled_utc <= datetime.now(timezone.utc):
             raise ValidationError("Выберите время публикации в будущем")
         channel_title, channel_username = await publisher.verify_channel_access(user.id, payload.channel_id)
-        await publisher.compile_for_user(
-            user.id,
-            article,
-            target=("private" if payload.delivery_mode == "forward" else "channel"),
-            channel_title=channel_title,
-            channel_username=channel_username,
-        )
+        await publisher.compile_for_user(user.id, article, target=("private" if payload.delivery_mode == "forward" else "channel"), channel_title=channel_title, channel_username=channel_username)
         scheduled = await db.create_scheduled_post(article_id=article_id, user_id=user.id, channel_id=payload.channel_id, channel_title=channel_title, scheduled_for=scheduled_utc, disable_notification=payload.disable_notification, protect_content=payload.protect_content, delivery_mode=payload.delivery_mode)
         return {"ok": True, "scheduled": scheduled, "article": await db.get_article(article_id, user.id, include_relations=True)}
 
@@ -500,7 +481,7 @@ def create_api_app(
         await db.cancel_scheduled_post(schedule_id, user.id)
         return {"ok": True}
 
-    # --- Каналы ---
+    # --- Каналы, медиа, эмодзи, webhook ---
 
     @app.get("/api/channels")
     async def list_channels(user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
@@ -517,8 +498,6 @@ def create_api_app(
     async def delete_channel(chat_id: int, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         await db.delete_channel(user.id, chat_id)
         return {"ok": True}
-
-    # --- Медиатека ---
 
     @app.get("/api/media")
     async def list_media(limit: int = Query(default=settings.default_page_size, ge=1, le=settings.max_page_size), offset: int = Query(default=0, ge=0), user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
@@ -561,8 +540,6 @@ def create_api_app(
         if deleted.get("storage_key"):
             await storage.delete(str(deleted["storage_key"]))
         return {"ok": True}
-
-    # --- Кастомные эмодзи ---
 
     @app.get("/api/emoji/packs")
     async def list_emoji_packs(user: TelegramUser = Depends(current_user)) -> dict[str, Any]:

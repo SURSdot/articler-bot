@@ -1,4 +1,4 @@
-"""Публикация (direct/forward), подстановка умных переменных {{var}}, InputMediaAnimation и защита от 429."""
+"""Публикация, отправка закладок читателям, переменные {{var}}, InputMediaAnimation и защита от 429."""
 
 import asyncio
 import hashlib
@@ -38,7 +38,7 @@ def compute_content_hash(
     media_lookup: dict[str, dict[str, Any]],
     article_settings: dict[str, Any],
 ) -> str:
-    """Детерминированный SHA-256 хэш уже скомпилированной статьи (после подстановки переменных)."""
+    """Детерминированный SHA-256 хэш скомпилированной статьи."""
     media_fp = [
         {
             "id": ref.id,
@@ -62,7 +62,6 @@ def compute_content_hash(
 
 
 async def _call_with_retry_after(coro_factory: Callable[[], Awaitable[T]]) -> T:
-    """Повторяет запрос к Bot API при 429 Too Many Requests с ожиданием retry_after."""
     for attempt in range(1, TELEGRAM_RETRY_MAX_ATTEMPTS + 1):
         try:
             return await coro_factory()
@@ -89,10 +88,7 @@ def _build_resolved_variables(
         tz = timezone.utc
 
     local_now = datetime.now(tz)
-    custom_vars = {
-        str(k): str(v)
-        for k, v in (user_settings.get("variables") or {}).items()
-    }
+    custom_vars = {str(k): str(v) for k, v in (user_settings.get("variables") or {}).items()}
     dynamic_vars = {
         "date": local_now.strftime("%d.%m.%Y"),
         "year": str(local_now.year),
@@ -104,7 +100,7 @@ def _build_resolved_variables(
 
 
 class TelegramPublisher:
-    """Управляет компиляцией с переменными, отправкой превью, публикацией и массовым обновлением."""
+    """Управляет компиляцией, превью, публикацией, закладками читателей и обновлением постов."""
 
     def __init__(self, bot: Bot, db: Database, storage: MediaStorage, settings: Settings) -> None:
         self._bot = bot
@@ -158,7 +154,13 @@ class TelegramPublisher:
             channel_title=channel_title,
             channel_username=channel_username,
         )
-        compiled = compile_article_to_rich_html(blocks, media_lookup, target=target, variables=variables)
+        compiled = compile_article_to_rich_html(
+            blocks,
+            media_lookup,
+            target=target,
+            variables=variables,
+            article_id=str(article.get("id") or ""),
+        )
         return compiled, media_lookup
 
     async def _to_input_rich_message(
@@ -210,6 +212,19 @@ class TelegramPublisher:
             )
         except TelegramAPIError as exc:
             raise TelegramPublishError(f"Telegram отклонил превью: {exc.message}") from exc
+
+    async def send_bookmarked_article(self, reader_user_id: int, article: dict[str, Any]) -> Message:
+        """Отправляет статью в личный чат читателя, компилируя медиа и переменные от имени автора."""
+        author_id = int(article["user_id"])
+        compiled, media_lookup = await self.compile_for_user(author_id, article, target="private")
+        rich_msg = await self._to_input_rich_message(compiled, media_lookup, article.get("settings", {}))
+        return await _call_with_retry_after(
+            lambda: self._bot.send_rich_message(
+                chat_id=reader_user_id,
+                rich_message=rich_msg,
+                disable_notification=False,
+            )
+        )
 
     async def publish_to_channel(
         self, user_id: int, article: dict[str, Any], channel_id: int, *,
@@ -272,11 +287,7 @@ class TelegramPublisher:
         channel_title, channel_username = await self.verify_channel_access(user_id, channel_id, require_edit=True)
 
         compiled, media_lookup = await self.compile_for_user(
-            user_id,
-            article,
-            target="channel",
-            channel_title=channel_title,
-            channel_username=channel_username,
+            user_id, article, target="channel", channel_title=channel_title, channel_username=channel_username,
         )
         article_settings = article.get("settings", {})
         new_hash = compute_content_hash(compiled, media_lookup, article_settings)

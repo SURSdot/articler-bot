@@ -23,7 +23,7 @@
     <link rel="preconnect" href="https://fonts.cdnfonts.com" crossorigin />
     <link href="https://fonts.cdnfonts.com/css/akrobat" rel="stylesheet" />
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="styles.css?v=17" />
+    <link rel="stylesheet" href="styles.css?v=18" />
   </head>
   <body>
     <div id="app" class="studio">
@@ -39,6 +39,7 @@
             <span id="usage-pill" class="usage-meter hidden">0 / 32 768</span>
             <button id="btn-undo" class="icon-btn hidden" type="button" title="Отменить (Ctrl+Z)" aria-label="Отменить" disabled>↶</button>
             <button id="btn-redo" class="icon-btn hidden" type="button" title="Повторить (Ctrl+Shift+Z)" aria-label="Повторить" disabled>↷</button>
+            <button id="btn-open-analytics" class="btn btn--ghost btn--sm hidden" type="button">Аналитика</button>
             <button id="btn-open-revisions" class="btn btn--ghost btn--sm hidden" type="button">Версии</button>
             <button id="btn-header-update-post" class="btn btn--secondary btn--sm hidden" type="button">Обновить пост</button>
             <button id="btn-save-now" class="btn btn--primary btn--sm hidden" type="button">Сохранить</button>
@@ -237,7 +238,7 @@
         </div>
       </div>
 
-      <!-- Нижняя закреплённая кнопка добавления блока (мобильный/планшет) -->
+      <!-- Нижняя закреплённая кнопка добавления блока -->
       <div id="mobile-add-block-bar" class="mobile-add-bar hidden">
         <button id="btn-open-add-block" class="btn btn--primary mobile-add-bar__btn" type="button">+ Добавить блок</button>
       </div>
@@ -254,15 +255,32 @@
         </div>
       </div>
 
+      <!-- Аналитика статьи -->
+      <div id="analytics-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="analytics-modal-title">
+        <div class="modal__backdrop" data-close-modal="analytics"></div>
+        <div class="modal__panel">
+          <div class="modal__head">
+            <div>
+              <h2 id="analytics-modal-title" class="modal__title">Аналитика статьи</h2>
+              <p class="modal__subtitle">Клики по встроенным кнопкам, сохранения в закладки и голоса в мини-квизах.</p>
+            </div>
+            <button id="btn-close-analytics" class="icon-btn" type="button" aria-label="Закрыть аналитику">✕</button>
+          </div>
+          <div class="section-bar" style="margin-bottom:0;">
+            <span class="field__label" style="margin-bottom:0;">Статистика в реальном времени</span>
+            <button id="btn-refresh-analytics" class="btn btn--secondary btn--sm" type="button">Обновить</button>
+          </div>
+          <div id="analytics-summary" class="metrics-grid" style="margin-bottom:0;"></div>
+          <div id="analytics-widgets" class="analytics-widgets"></div>
+        </div>
+      </div>
+
       <!-- Контент-календарь -->
       <div id="calendar-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="calendar-modal-title">
         <div class="modal__backdrop" data-close-modal="calendar"></div>
         <div class="modal__panel modal__panel--wide">
           <div class="modal__head">
-            <div>
-              <h2 id="calendar-modal-title" class="modal__title">Контент-календарь</h2>
-              <p id="calendar-tz-label" class="modal__subtitle">Часовой пояс: UTC</p>
-            </div>
+            <div><h2 id="calendar-modal-title" class="modal__title">Контент-календарь</h2><p id="calendar-tz-label" class="modal__subtitle">Часовой пояс: UTC</p></div>
             <button id="btn-close-calendar" class="icon-btn" type="button" aria-label="Закрыть календарь">✕</button>
           </div>
           <div class="section-bar" style="margin-bottom:0;">
@@ -278,15 +296,12 @@
         </div>
       </div>
 
-      <!-- Настройки профиля (часовой пояс + умные переменные) -->
+      <!-- Настройки профиля -->
       <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
         <div class="modal__backdrop" data-close-modal="settings"></div>
         <div class="modal__panel">
           <div class="modal__head">
-            <div>
-              <h2 id="settings-modal-title" class="modal__title">Настройки профиля</h2>
-              <p class="modal__subtitle">Часовой пояс расписания и умные переменные для статей и сниппетов.</p>
-            </div>
+            <div><h2 id="settings-modal-title" class="modal__title">Настройки профиля</h2><p class="modal__subtitle">Часовой пояс расписания и умные переменные для статей и сниппетов.</p></div>
             <button id="btn-close-settings" class="icon-btn" type="button" aria-label="Закрыть настройки">✕</button>
           </div>
           <div class="field-group">
@@ -296,34 +311,21 @@
               <button id="btn-detect-timezone" class="btn btn--secondary" type="button">Авто</button>
             </div>
             <datalist id="timezone-suggestions">
-              <option value="UTC"></option>
-              <option value="Europe/Moscow"></option>
-              <option value="Europe/Minsk"></option>
-              <option value="Europe/Kyiv"></option>
-              <option value="Asia/Almaty"></option>
-              <option value="Asia/Astana"></option>
-              <option value="Asia/Tashkent"></option>
-              <option value="Asia/Tbilisi"></option>
-              <option value="Asia/Yerevan"></option>
-              <option value="Asia/Baku"></option>
-              <option value="Asia/Dubai"></option>
-              <option value="Europe/Berlin"></option>
-              <option value="Europe/London"></option>
-              <option value="America/New_York"></option>
+              <option value="UTC"></option><option value="Europe/Moscow"></option><option value="Europe/Minsk"></option>
+              <option value="Europe/Kyiv"></option><option value="Asia/Almaty"></option><option value="Asia/Astana"></option>
+              <option value="Asia/Tashkent"></option><option value="Asia/Tbilisi"></option><option value="Asia/Yerevan"></option>
+              <option value="Asia/Baku"></option><option value="Asia/Dubai"></option><option value="Europe/Berlin"></option>
+              <option value="Europe/London"></option><option value="America/New_York"></option>
             </datalist>
           </div>
-
           <div class="field-group">
             <div class="section-bar" style="margin-bottom:6px;">
               <span class="field__label" style="margin-bottom:0;">Свои переменные (<code>{{имя}}</code>)</span>
               <button id="btn-add-variable" class="btn btn--secondary btn--sm" type="button">+ Переменная</button>
             </div>
-            <p class="section-hint" style="margin-bottom:8px;">
-              Встроенные: <code>{{date}}</code>, <code>{{year}}</code>, <code>{{article_title}}</code>, <code>{{channel_title}}</code>, <code>{{channel_link}}</code>.
-            </p>
+            <p class="section-hint" style="margin-bottom:8px;">Встроенные: <code>{{date}}</code>, <code>{{year}}</code>, <code>{{article_title}}</code>, <code>{{channel_title}}</code>, <code>{{channel_link}}</code>.</p>
             <div id="settings-vars-list" class="vars-list"></div>
           </div>
-
           <div class="modal__foot">
             <button id="btn-cancel-settings" class="btn btn--secondary" type="button">Отмена</button>
             <button id="btn-save-settings" class="btn btn--primary" type="button">Сохранить</button>
@@ -486,6 +488,6 @@
       <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
     </div>
 
-    <script type="module" src="app.js?v=17"></script>
+    <script type="module" src="app.js?v=18"></script>
   </body>
 </html>

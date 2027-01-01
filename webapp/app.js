@@ -1,9 +1,9 @@
-/** Главный контроллер Articler (v17: календарь, настройки таймзоны/переменных, touch DnD, обложки с blur/брендом, GIF). */
+/** Главный контроллер Articler (v18: интерактивные виджеты, аналитика кликов, календарь, настройки, touch DnD, обложки). */
 
 import { api } from "./api.js?v=13";
 import {
   BLOCK_CATALOG, CODE_LANGUAGES, TEXT_BLOCK_TYPES,
-  convertTextBlock, createDefaultBlock, getBlockLabel, isTextBlock, renderSafePreviewHtml,
+  convertTextBlock, createDefaultBlock, getBlockLabel, getBlockTitle, isTextBlock, newWidgetId, renderSafePreviewHtml,
 } from "./blocks.js?v=13";
 import {
   COVER_SIZES, COVER_TEMPLATES,
@@ -25,12 +25,14 @@ const AUTOSAVE_MS = 1000;
 const SEARCH_MS = 280;
 const TOAST_MS = 3800;
 const MAX_UNDO = 40;
+const MAX_QUIZ_OPTIONS = 4;
 const DESKTOP_PLATFORMS = new Set(["tdesktop", "macos", "web", "weba", "webk", "unigram"]);
 const WEEKDAYS_RU = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
 const MEDIA_ACCEPT = { photo: "image/jpeg,image/png,image/webp", video: "video/mp4,video/webm", animation: "image/gif,video/mp4", audio: "audio/mpeg,audio/ogg,audio/mp4,audio/x-wav", document: "application/pdf,application/zip,text/plain" };
 const MEDIA_LABELS = { photo: "Загрузить фото", video: "Загрузить видео", animation: "Загрузить GIF", audio: "Загрузить аудио", document: "Загрузить файл" };
 const REV_REASONS = { manual: "Вручную", publish: "Перед публикацией", update: "Перед обновлением поста", before_import_replace: "Перед заменой импортом", before_restore: "Перед откатом версии", before_snippet_propagate: "Перед массовой заменой сниппета" };
+const WIDGET_KIND_LABELS = { bookmark: "В закладки", quiz: "Мини-квиз", cta: "Лид-кнопка", callback: "Callback-кнопка" };
 
 const nowDate = new Date();
 const state = {
@@ -49,9 +51,10 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const els = {
   app: $("app"), saveStatus: $("save-status"), btnUndo: $("btn-undo"), btnRedo: $("btn-redo"),
-  btnOpenRevisions: $("btn-open-revisions"), btnHeaderUpdatePost: $("btn-header-update-post"),
-  btnSaveNow: $("btn-save-now"), usagePill: $("usage-pill"), usageRail: $("usage-rail"),
-  usageBarFill: $("usage-bar-fill"), themeToggle: $("theme-toggle"), tabs: $("tabs"),
+  btnOpenAnalytics: $("btn-open-analytics"), btnOpenRevisions: $("btn-open-revisions"),
+  btnHeaderUpdatePost: $("btn-header-update-post"), btnSaveNow: $("btn-save-now"),
+  usagePill: $("usage-pill"), usageRail: $("usage-rail"), usageBarFill: $("usage-bar-fill"),
+  themeToggle: $("theme-toggle"), tabs: $("tabs"),
   views: { articles: $("view-articles"), editor: $("view-editor"), preview: $("view-preview"), publish: $("view-publish"), media: $("view-media") },
   articlesFilters: $("articles-filters"), articlesSearch: $("articles-search"), articlesList: $("articles-list"),
   btnOpenCalendar: $("btn-open-calendar"), btnOpenSettings: $("btn-open-settings"),
@@ -75,6 +78,8 @@ const els = {
   publicationsList: $("publications-list"), scheduledList: $("scheduled-list"),
   connectChannelInput: $("connect-channel-input"), btnConnectChannel: $("btn-connect-channel"),
   channelsList: $("channels-list"), mediaFileInput: $("media-file-input"), mediaList: $("media-list"),
+  analyticsModal: $("analytics-modal"), btnCloseAnalytics: $("btn-close-analytics"),
+  btnRefreshAnalytics: $("btn-refresh-analytics"), analyticsSummary: $("analytics-summary"), analyticsWidgets: $("analytics-widgets"),
   calendarModal: $("calendar-modal"), btnCloseCalendar: $("btn-close-calendar"),
   btnCalPrev: $("btn-cal-prev"), btnCalNext: $("btn-cal-next"), calendarMonthLabel: $("calendar-month-label"),
   calendarTzLabel: $("calendar-tz-label"), calendarGrid: $("calendar-grid"),
@@ -138,40 +143,26 @@ const isModalOpen = (el) => el && !el.classList.contains("hidden");
 
 function fmtDate(iso) {
   if (!iso) return "";
-  try {
-    return new Date(iso).toLocaleString("ru-RU", { timeZone: activeTz(), day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
-  } catch {
-    return new Date(iso).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
-  }
+  try { return new Date(iso).toLocaleString("ru-RU", { timeZone: activeTz(), day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }); }
+  catch { return new Date(iso).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }); }
 }
-
 function dateKeyInTz(iso, timeZone = activeTz()) {
   try {
     const parts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(iso));
     const m = Object.fromEntries(parts.map((p) => [p.type, p.value]));
     return `${m.year}-${m.month}-${m.day}`;
-  } catch {
-    return new Date(iso).toISOString().slice(0, 10);
-  }
+  } catch { return new Date(iso).toISOString().slice(0, 10); }
 }
-
-/** Преобразует YYYY-MM-DDTHH:mm из заданного IANA часового пояса в UTC ISO. */
 function zonedLocalToUtcIso(localStr, timeZone) {
   const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(localStr || "");
   if (!m) return null;
-  const targetUtcGuess = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
+  const guess = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
   try {
-    const fmt = new Intl.DateTimeFormat("en-CA", {
-      timeZone, hour12: false, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
-    });
-    const parts = Object.fromEntries(fmt.formatToParts(new Date(targetUtcGuess)).map((p) => [p.type, p.value]));
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone, hour12: false, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).formatToParts(new Date(guess)).map((p) => [p.type, p.value]));
     const hr = parts.hour === "24" ? 0 : Number(parts.hour);
     const asUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), hr, Number(parts.minute));
-    const offsetMs = asUtc - targetUtcGuess;
-    return new Date(targetUtcGuess - offsetMs).toISOString();
-  } catch {
-    return new Date(localStr).toISOString();
-  }
+    return new Date(guess - (asUtc - guess)).toISOString();
+  } catch { return new Date(localStr).toISOString(); }
 }
 
 function showToast(message, isError = false) {
@@ -183,7 +174,7 @@ function showToast(message, isError = false) {
 }
 
 function syncBodyModalState() {
-  const anyOpen = [els.addBlockModal, els.calendarModal, els.settingsModal, els.importModal, els.revisionsModal, els.coverModal, els.templatesModal, els.snippetEditModal].some(isModalOpen);
+  const anyOpen = [els.analyticsModal, els.addBlockModal, els.calendarModal, els.settingsModal, els.importModal, els.revisionsModal, els.coverModal, els.templatesModal, els.snippetEditModal].some(isModalOpen);
   document.body.classList.toggle("modal-open", anyOpen);
 }
 function syncSegmented(groupEl, attr, val) {
@@ -209,11 +200,12 @@ function countArticleChars(article) {
   if (!article) return 0;
   let total = 0;
   for (const b of article.blocks || []) {
-    for (const k of ["text", "summary", "credit", "caption"]) if (typeof b[k] === "string") total += countPlain(b[k]);
+    for (const k of ["text", "summary", "credit", "caption", "question", "label"]) if (typeof b[k] === "string") total += countPlain(b[k]);
     if (typeof b.code === "string") total += b.code.length;
     if (typeof b.expression === "string") total += b.expression.length;
     if (Array.isArray(b.items)) for (const it of b.items) total += countPlain(typeof it === "string" ? it : it?.text || "");
     if (Array.isArray(b.rows)) for (const r of b.rows) if (Array.isArray(r)) for (const c of r) total += countPlain(c);
+    if (Array.isArray(b.options)) for (const o of b.options) total += countPlain(typeof o === "string" ? o : o?.text || "");
   }
   return total;
 }
@@ -238,7 +230,7 @@ const getEditablePubs = () => (state.activeArticle?.publications || []).filter((
 function syncHeaderControls() {
   const isOpen = state.activeTab !== "articles" && Boolean(state.activeArticle);
   const showMobileBar = state.activeTab === "editor" && Boolean(state.activeArticle);
-  [els.tabs, els.btnSaveNow, els.usagePill, els.usageRail, els.saveStatus, els.btnUndo, els.btnRedo, els.btnOpenRevisions].forEach((el) => el.classList.toggle("hidden", !isOpen));
+  [els.tabs, els.btnSaveNow, els.usagePill, els.usageRail, els.saveStatus, els.btnUndo, els.btnRedo, els.btnOpenAnalytics, els.btnOpenRevisions].forEach((el) => el.classList.toggle("hidden", !isOpen));
   els.mobileAddBlockBar.classList.toggle("hidden", !showMobileBar);
   els.app.classList.toggle("has-mobile-add-bar", showMobileBar);
   const pubs = isOpen ? getEditablePubs() : [];
@@ -264,152 +256,164 @@ function switchView(viewName) {
   else if (viewName === "media") renderMediaLibrary();
 }
 
-/* --- Настройки профиля (таймзона + переменные) --- */
+/* --- Аналитика статьи --- */
+async function openAnalyticsModal() {
+  if (!state.activeArticle) return;
+  closeEmojiPicker();
+  els.analyticsModal.classList.remove("hidden");
+  syncBodyModalState();
+  await loadAndRenderAnalytics();
+}
+function closeAnalyticsModal() { els.analyticsModal.classList.add("hidden"); syncBodyModalState(); }
+
+async function loadAndRenderAnalytics() {
+  if (!state.activeArticle) return;
+  els.analyticsSummary.innerHTML = "";
+  els.analyticsWidgets.innerHTML = "";
+  try {
+    const { analytics } = await api.getArticleAnalytics(state.activeArticle.id);
+    [
+      ["Всего кликов", analytics.total_clicks],
+      ["Уникальных читателей", analytics.unique_readers],
+      ["Сохранено в закладки", analytics.bookmarks],
+    ].forEach(([l, v]) => {
+      const box = document.createElement("div"); box.className = "metric-item";
+      const ls = document.createElement("span"); ls.className = "metric-item__label"; ls.textContent = l;
+      const vs = document.createElement("span"); vs.className = "metric-item__value"; vs.textContent = Number(v || 0).toLocaleString("ru-RU");
+      box.append(ls, vs); els.analyticsSummary.appendChild(box);
+    });
+
+    if (!analytics.widgets?.length) {
+      const p = document.createElement("p"); p.className = "section-hint"; p.style.marginBottom = "0";
+      p.textContent = "В статье пока нет интерактивных виджетов («В закладки», «Мини-квиз», «Лид-кнопка») или callback-кнопок.";
+      els.analyticsWidgets.appendChild(p);
+      return;
+    }
+
+    for (const w of analytics.widgets) {
+      const card = document.createElement("div"); card.className = "analytics-widget";
+      const head = document.createElement("div"); head.className = "analytics-widget__head";
+      const t = document.createElement("span"); t.className = "analytics-widget__title";
+      t.textContent = `#${w.block_index} · ${WIDGET_KIND_LABELS[w.kind] || w.kind}: ${w.label}`;
+      const m = document.createElement("span"); m.className = "analytics-widget__meta";
+      m.textContent = `Кликов: ${w.clicks} · Уникальных: ${w.unique_users}`;
+      head.append(t, m); card.appendChild(head);
+
+      if (w.kind === "quiz" && Array.isArray(w.options)) {
+        for (const opt of w.options) {
+          const row = document.createElement("div"); row.className = "analytics-option";
+          const lblRow = document.createElement("div"); lblRow.className = "analytics-option__row";
+          const oText = document.createElement("span"); oText.textContent = opt.text;
+          const oVal = document.createElement("span"); oVal.textContent = `${opt.percent}% (${opt.votes})`;
+          lblRow.append(oText, oVal);
+          const bar = document.createElement("div"); bar.className = "analytics-bar";
+          const fill = document.createElement("div"); fill.className = "analytics-bar__fill";
+          fill.style.width = `${opt.percent}%`;
+          bar.appendChild(fill);
+          row.append(lblRow, bar);
+          card.appendChild(row);
+        }
+      }
+      els.analyticsWidgets.appendChild(card);
+    }
+  } catch (e) { showToast(e.message, true); }
+}
+
+/* --- Настройки профиля --- */
 function addVarRowToDom(key = "", value = "") {
   const row = document.createElement("div"); row.className = "var-row";
   const kInp = document.createElement("input"); kInp.type = "text"; kInp.className = "input"; kInp.placeholder = "имя_переменной"; kInp.value = key;
   const vInp = document.createElement("input"); vInp.type = "text"; vInp.className = "input"; vInp.placeholder = "Значение"; vInp.value = value;
-  const del = makeBtn("✕", "icon-btn icon-btn--danger", () => row.remove());
-  row.append(kInp, vInp, del);
+  row.append(kInp, vInp, makeBtn("✕", "icon-btn icon-btn--danger", () => row.remove()));
   els.settingsVarsList.appendChild(row);
 }
-
 function openSettingsModal() {
-  els.settingsTimezoneInput.value = activeTz();
-  els.settingsVarsList.innerHTML = "";
+  els.settingsTimezoneInput.value = activeTz(); els.settingsVarsList.innerHTML = "";
   const entries = Object.entries(state.userSettings?.variables || {});
-  if (entries.length) entries.forEach(([k, v]) => addVarRowToDom(k, v));
-  else addVarRowToDom("", "");
-  els.settingsModal.classList.remove("hidden");
-  syncBodyModalState();
+  if (entries.length) entries.forEach(([k, v]) => addVarRowToDom(k, v)); else addVarRowToDom("", "");
+  els.settingsModal.classList.remove("hidden"); syncBodyModalState();
 }
 function closeSettingsModal() { els.settingsModal.classList.add("hidden"); syncBodyModalState(); }
-
 async function saveSettings() {
-  const tz = els.settingsTimezoneInput.value.trim() || "UTC";
-  const vars = {};
+  const tz = els.settingsTimezoneInput.value.trim() || "UTC"; const vars = {};
   for (const row of els.settingsVarsList.querySelectorAll(".var-row")) {
-    const inputs = row.querySelectorAll("input");
-    const k = inputs[0]?.value.trim();
-    const v = inputs[1]?.value ?? "";
+    const inputs = row.querySelectorAll("input"); const k = inputs[0]?.value.trim(); const v = inputs[1]?.value ?? "";
     if (k) vars[k] = v;
   }
   els.btnSaveSettings.disabled = true;
   try {
     const res = await api.updateSettings({ timezone: tz, variables: vars });
-    state.userSettings = res.settings;
-    els.scheduleTzHint.textContent = activeTz();
+    state.userSettings = res.settings; els.scheduleTzHint.textContent = activeTz();
     closeSettingsModal();
     if (state.activeTab === "preview") refreshPreview();
     if (isModalOpen(els.calendarModal)) loadAndRenderCalendar();
     showToast("Настройки сохранены");
-  } catch (e) { showToast(e.message, true); }
-  finally { els.btnSaveSettings.disabled = false; }
+  } catch (e) { showToast(e.message, true); } finally { els.btnSaveSettings.disabled = false; }
 }
 
 /* --- Контент-календарь --- */
-async function openCalendarModal() {
-  state.calSelectedDay = dateKeyInTz(new Date().toISOString());
-  els.calendarModal.classList.remove("hidden");
-  syncBodyModalState();
-  await loadAndRenderCalendar();
-}
+async function openCalendarModal() { state.calSelectedDay = dateKeyInTz(new Date().toISOString()); els.calendarModal.classList.remove("hidden"); syncBodyModalState(); await loadAndRenderCalendar(); }
 function closeCalendarModal() { els.calendarModal.classList.add("hidden"); syncBodyModalState(); }
-
 async function loadAndRenderCalendar() {
   els.calendarTzLabel.textContent = `Часовой пояс: ${activeTz()}`;
   const monthStart = new Date(Date.UTC(state.calYear, state.calMonth, 1, 0, 0, 0));
   const monthEnd = new Date(Date.UTC(state.calYear, state.calMonth + 1, 1, 23, 59, 59));
-  // Расширяем окно на ±1 день для корректного учёта сдвигов часовых поясов
-  const fetchStart = new Date(monthStart.getTime() - 86_400_000).toISOString();
-  const fetchEnd = new Date(monthEnd.getTime() + 86_400_000).toISOString();
-
-  const labelStr = new Date(Date.UTC(state.calYear, state.calMonth, 15)).toLocaleString("ru-RU", { month: "long", year: "numeric", timeZone: "UTC" });
-  els.calendarMonthLabel.textContent = labelStr.charAt(0).toUpperCase() + labelStr.slice(1);
-
+  const lbl = new Date(Date.UTC(state.calYear, state.calMonth, 15)).toLocaleString("ru-RU", { month: "long", year: "numeric", timeZone: "UTC" });
+  els.calendarMonthLabel.textContent = lbl.charAt(0).toUpperCase() + lbl.slice(1);
   try {
-    const res = await api.getCalendar(fetchStart, fetchEnd);
+    const res = await api.getCalendar(new Date(monthStart.getTime() - 86_400_000).toISOString(), new Date(monthEnd.getTime() + 86_400_000).toISOString());
     state.calData = { scheduled: res.scheduled || [], published: res.published || [] };
   } catch (e) { showToast(e.message, true); }
   renderCalendarGrid();
 }
-
 function renderCalendarGrid() {
   const byDay = new Map();
-  const ensureDay = (k) => { if (!byDay.has(k)) byDay.set(k, { scheduled: [], published: [] }); return byDay.get(k); };
-  for (const s of state.calData.scheduled) ensureDay(dateKeyInTz(s.scheduled_for)).scheduled.push(s);
-  for (const p of state.calData.published) ensureDay(dateKeyInTz(p.published_at)).published.push(p);
-
+  const ensure = (k) => { if (!byDay.has(k)) byDay.set(k, { scheduled: [], published: [] }); return byDay.get(k); };
+  for (const s of state.calData.scheduled) ensure(dateKeyInTz(s.scheduled_for)).scheduled.push(s);
+  for (const p of state.calData.published) ensure(dateKeyInTz(p.published_at)).published.push(p);
   els.calendarGrid.innerHTML = "";
-  for (const wd of WEEKDAYS_RU) {
-    const w = document.createElement("div"); w.className = "cal-weekday"; w.textContent = wd; els.calendarGrid.appendChild(w);
-  }
-
-  const firstDay = new Date(Date.UTC(state.calYear, state.calMonth, 1));
-  const offset = (firstDay.getUTCDay() + 6) % 7;
-  const daysInMonth = new Date(Date.UTC(state.calYear, state.calMonth + 1, 0)).getUTCDate();
+  for (const wd of WEEKDAYS_RU) { const w = document.createElement("div"); w.className = "cal-weekday"; w.textContent = wd; els.calendarGrid.appendChild(w); }
+  const offset = (new Date(Date.UTC(state.calYear, state.calMonth, 1)).getUTCDay() + 6) % 7;
+  const days = new Date(Date.UTC(state.calYear, state.calMonth + 1, 0)).getUTCDate();
   const todayKey = dateKeyInTz(new Date().toISOString());
-
-  for (let i = 0; i < offset; i += 1) {
-    const empty = document.createElement("div"); empty.className = "cal-cell cal-cell--empty"; els.calendarGrid.appendChild(empty);
-  }
-
-  for (let day = 1; day <= daysInMonth; day += 1) {
-    const key = `${state.calYear}-${String(state.calMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  for (let i = 0; i < offset; i += 1) { const e = document.createElement("div"); e.className = "cal-cell cal-cell--empty"; els.calendarGrid.appendChild(e); }
+  for (let d = 1; d <= days; d += 1) {
+    const key = `${state.calYear}-${String(state.calMonth + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
     const cell = document.createElement("button"); cell.type = "button";
     cell.className = `cal-cell${key === todayKey ? " is-today" : ""}${key === state.calSelectedDay ? " is-selected" : ""}`;
-    const num = document.createElement("span"); num.className = "cal-cell__day"; num.textContent = String(day);
+    const num = document.createElement("span"); num.className = "cal-cell__day"; num.textContent = String(d);
     const badges = document.createElement("div"); badges.className = "cal-cell__badges";
     const info = byDay.get(key);
     if (info?.scheduled.length) { const b = document.createElement("span"); b.className = "cal-dot cal-dot--sch"; b.textContent = `◷${info.scheduled.length}`; badges.appendChild(b); }
     if (info?.published.length) { const b = document.createElement("span"); b.className = "cal-dot"; b.textContent = `✓${info.published.length}`; badges.appendChild(b); }
-    cell.append(num, badges);
-    cell.addEventListener("click", () => { state.calSelectedDay = key; renderCalendarGrid(); });
+    cell.append(num, badges); cell.addEventListener("click", () => { state.calSelectedDay = key; renderCalendarGrid(); });
     els.calendarGrid.appendChild(cell);
   }
-
   renderCalendarDayPanel(byDay.get(state.calSelectedDay) || { scheduled: [], published: [] });
 }
-
 function renderCalendarDayPanel(dayData) {
   els.calendarDayTitle.textContent = state.calSelectedDay ? `События за ${state.calSelectedDay.split("-").reverse().join(".")}` : "Выберите день";
   els.calendarDayItems.innerHTML = "";
-  const all = [
-    ...dayData.scheduled.map((s) => ({ kind: "scheduled", dt: s.scheduled_for, item: s })),
-    ...dayData.published.map((p) => ({ kind: "published", dt: p.published_at, item: p })),
-  ].sort((a, b) => new Date(a.dt) - new Date(b.dt));
-
-  if (!all.length) {
-    const p = document.createElement("p"); p.className = "section-hint"; p.style.paddingTop = "8px"; p.textContent = "На этот день нет запланированных или вышедших постов.";
-    els.calendarDayItems.appendChild(p); return;
-  }
-
-  for (const entry of all) {
+  const all = [...dayData.scheduled.map((s) => ({ kind: "scheduled", dt: s.scheduled_for, item: s })), ...dayData.published.map((p) => ({ kind: "published", dt: p.published_at, item: p }))].sort((a, b) => new Date(a.dt) - new Date(b.dt));
+  if (!all.length) { const p = document.createElement("p"); p.className = "section-hint"; p.style.paddingTop = "8px"; p.textContent = "На этот день нет запланированных или вышедших постов."; els.calendarDayItems.appendChild(p); return; }
+  for (const e of all) {
     const row = document.createElement("div"); row.className = "list-row";
     const main = document.createElement("div"); main.className = "list-row__main";
-    const t = document.createElement("span"); t.className = "list-row__title";
-    t.textContent = entry.item.article_title || "Статья";
+    const t = document.createElement("span"); t.className = "list-row__title"; t.textContent = e.item.article_title || "Статья";
     const m = document.createElement("span"); m.className = "list-row__meta";
-    const timeOnly = fmtDate(entry.dt).split(", ")[1] || fmtDate(entry.dt);
-    m.textContent = entry.kind === "scheduled"
-      ? `◷ ${timeOnly} · ${entry.item.channel_title || entry.item.channel_id} · ${entry.item.status}`
-      : `✓ ${timeOnly} · ${entry.item.channel_title || entry.item.channel_id} (#${entry.item.message_id})`;
+    const timeOnly = fmtDate(e.dt).split(", ")[1] || fmtDate(e.dt);
+    m.textContent = e.kind === "scheduled" ? `◷ ${timeOnly} · ${e.item.channel_title || e.item.channel_id} · ${e.item.status}` : `✓ ${timeOnly} · ${e.item.channel_title || e.item.channel_id} (#${e.item.message_id})`;
     main.append(t, m);
-
     const acts = document.createElement("div"); acts.className = "list-row__actions";
-    acts.appendChild(makeBtn("Открыть", "btn btn--secondary btn--sm", async () => { closeCalendarModal(); await openArticle(entry.item.article_id); }));
-    if (entry.kind === "scheduled" && (entry.item.status === "pending" || entry.item.status === "failed")) {
-      acts.appendChild(makeBtn("Отменить", "btn btn--danger btn--sm", async () => {
-        try { await api.cancelScheduled(entry.item.id); showToast("Отменено"); await loadAndRenderCalendar(); }
-        catch (e) { showToast(e.message, true); }
-      }));
+    acts.appendChild(makeBtn("Открыть", "btn btn--secondary btn--sm", async () => { closeCalendarModal(); await openArticle(e.item.article_id); }));
+    if (e.kind === "scheduled" && (e.item.status === "pending" || e.item.status === "failed")) {
+      acts.appendChild(makeBtn("Отменить", "btn btn--danger btn--sm", async () => { try { await api.cancelScheduled(e.item.id); showToast("Отменено"); await loadAndRenderCalendar(); } catch (err) { showToast(err.message, true); } }));
     }
-    row.append(main, acts);
-    els.calendarDayItems.appendChild(row);
+    row.append(main, acts); els.calendarDayItems.appendChild(row);
   }
 }
 
-/* --- Шторка блоков, оффлайн-буфер, Undo/Redo, автосохранение --- */
+/* --- Блоки, оффлайн-буфер, Undo/Redo, автосохранение --- */
 function openAddBlockModal() { closeEmojiPicker(); els.addBlockModal.classList.remove("hidden"); syncBodyModalState(); }
 function closeAddBlockModal() { els.addBlockModal.classList.add("hidden"); syncBodyModalState(); }
 function appendNewBlock(type) {
@@ -562,7 +566,7 @@ function renderArticlesList() {
   }
 }
 
-/* --- Обложки (с blur и кастомным брендом), оглавление, шаблоны/сниппеты, версии, импорт --- */
+/* --- Обложки, оглавление, шаблоны/сниппеты, версии, импорт --- */
 function initCoverSelects() {
   els.coverTemplateSelect.innerHTML = "";
   for (const t of COVER_TEMPLATES) { const o = document.createElement("option"); o.value = t.id; o.textContent = t.label; els.coverTemplateSelect.appendChild(o); }
@@ -654,10 +658,10 @@ function openSnippetEditModal(item) {
 function closeSnippetEditModal() { state.editingSnippet = null; els.snippetEditModal.classList.add("hidden"); syncBodyModalState(); }
 
 async function saveSnippetFromBlock(block) {
-  const title = prompt("Название сниппета:", `${getBlockLabel(block.type)} — сниппет`);
+  const title = prompt("Название сниппета:", `${getBlockTitle(block)} — сниппет`);
   if (!title || !title.trim()) return;
   try {
-    const res = await api.createSnippet({ kind: "snippet", title: title.trim(), description: `Из блока «${getBlockLabel(block.type)}»`, blocks: [JSON.parse(JSON.stringify(block))] });
+    const res = await api.createSnippet({ kind: "snippet", title: title.trim(), description: `Из блока «${getBlockTitle(block)}»`, blocks: [JSON.parse(JSON.stringify(block))] });
     block.snippet_id = res.item.id; scheduleAutosave(); state.snippets.unshift(res.item); showToast("Сниппет сохранён");
   } catch (e) { showToast(e.message, true); }
 }
@@ -768,7 +772,7 @@ function maybeMediaThumb(mediaId, url, alt, kind) {
   return img;
 }
 
-/* --- Touch + Mouse Drag-and-Drop через Pointer Events --- */
+/* --- Touch + Mouse Drag-and-Drop --- */
 function attachPointerReorder(handleEl, rowEl, sourceIndex, blocks) {
   handleEl.addEventListener("pointerdown", (startEvt) => {
     if (startEvt.button !== 0 && startEvt.pointerType === "mouse") return;
@@ -777,54 +781,36 @@ function attachPointerReorder(handleEl, rowEl, sourceIndex, blocks) {
     let targetIndex = sourceIndex;
     rowEl.classList.add("is-dragging");
     handleEl.setPointerCapture?.(startEvt.pointerId);
-
     const rows = Array.from(els.blocksContainer.querySelectorAll(".block-row"));
     const onMove = (moveEvt) => {
       rows.forEach((r) => r.classList.remove("is-drop-target"));
       const y = moveEvt.clientY;
       let matched = sourceIndex;
-      for (const r of rows) {
-        const rect = r.getBoundingClientRect();
-        if (y >= rect.top && y <= rect.bottom) {
-          matched = Number(r.dataset.index);
-          break;
-        }
-      }
+      for (const r of rows) { const rect = r.getBoundingClientRect(); if (y >= rect.top && y <= rect.bottom) { matched = Number(r.dataset.index); break; } }
       targetIndex = matched;
-      if (targetIndex !== sourceIndex && rows[targetIndex]) {
-        rows[targetIndex].classList.add("is-drop-target");
-      }
+      if (targetIndex !== sourceIndex && rows[targetIndex]) rows[targetIndex].classList.add("is-drop-target");
     };
-
     const cleanup = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      rows.forEach((r) => r.classList.remove("is-dragging", "is-drop-target"));
-      state.dragSourceIndex = null;
+      window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); window.removeEventListener("pointercancel", onUp);
+      rows.forEach((r) => r.classList.remove("is-dragging", "is-drop-target")); state.dragSourceIndex = null;
     };
-
     const onUp = () => {
-      const from = sourceIndex;
-      const to = targetIndex;
-      cleanup();
-      if (to !== from && to >= 0 && to < blocks.length) {
-        pushUndoSnapshot();
-        const [moved] = blocks.splice(from, 1);
-        blocks.splice(to, 0, moved);
-        scheduleAutosave();
-        renderBlocks();
-        haptic("light");
+      const to = targetIndex; cleanup();
+      if (to !== sourceIndex && to >= 0 && to < blocks.length) {
+        pushUndoSnapshot(); const [moved] = blocks.splice(sourceIndex, 1); blocks.splice(to, 0, moved);
+        scheduleAutosave(); renderBlocks(); haptic("light");
       }
     };
-
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
   });
 }
 
-/* --- Редактор блоков --- */
+/* --- Редактор блоков (включая интерактивные виджеты) --- */
+const ALIGN_OPTS = [{ value: "left", label: "По левому краю" }, { value: "center", label: "По центру" }, { value: "right", label: "По правому краю" }];
+const STYLE_OPTS = [{ value: "default", label: "Нейтральный" }, { value: "primary", label: "Основной" }, { value: "success", label: "Успех" }, { value: "danger", label: "Акцент" }, { value: "link", label: "Ссылка" }];
+
 function renderBlockBody(block, bodyEl) {
   const t = block.type;
   if (t === "heading") {
@@ -876,8 +862,7 @@ function renderBlockBody(block, bodyEl) {
   }
   if (["photo", "video", "animation", "audio", "document"].includes(t)) {
     bodyEl.appendChild(makeInlineMediaUpload(t, (u) => { block.media_id = u.id; block.url = ""; }));
-    const th = maybeMediaThumb(block.media_id, block.url, block.caption, t);
-    if (th) bodyEl.appendChild(th);
+    const th = maybeMediaThumb(block.media_id, block.url, block.caption, t); if (th) bodyEl.appendChild(th);
     bodyEl.append(
       makeField("Файл из медиатеки", makeMediaPicker(t, block.media_id, (v) => { block.media_id = v; if (v) block.url = ""; renderBlocks(); })),
       makeField("Внешний HTTPS URL", makeInput(block.url, "https://...", (v) => { block.url = v; if (v.trim()) block.media_id = ""; })),
@@ -895,8 +880,7 @@ function renderBlockBody(block, bodyEl) {
       const r = document.createElement("div"); r.className = "row-2";
       r.append(makeField("Тип", makeSelect(allowed.map((k) => ({ value: k, label: getBlockLabel(k) })), kind, (v) => { item.kind = v; item.media_id = ""; renderBlocks(); })), makeField("Медиатека", makeMediaPicker(kind, item.media_id, (v) => { item.media_id = v; if (v) item.url = ""; renderBlocks(); })));
       sub.appendChild(makeInlineMediaUpload(kind, (u) => { item.media_id = u.id; item.url = ""; }));
-      const th = maybeMediaThumb(item.media_id, item.url, block.caption, kind);
-      if (th) sub.appendChild(th);
+      const th = maybeMediaThumb(item.media_id, item.url, block.caption, kind); if (th) sub.appendChild(th);
       sub.append(r, makeField("Внешний HTTPS URL", makeInput(item.url, "https://...", (v) => { item.url = v; if (v.trim()) item.media_id = ""; })), makeBtn("Убрать элемент", "btn btn--danger btn--sm", () => { pushUndoSnapshot(); block.items.splice(idx, 1); scheduleAutosave(); renderBlocks(); }));
       bodyEl.appendChild(sub);
     });
@@ -904,22 +888,54 @@ function renderBlockBody(block, bodyEl) {
   }
   if (t === "map") { const r = document.createElement("div"); r.className = "row-3"; r.append(makeField("Широта", makeInput(block.lat, "43.2389", (v) => (block.lat = v), "number")), makeField("Долгота", makeInput(block.long, "76.8897", (v) => (block.long = v), "number")), makeField("Масштаб", makeInput(block.zoom, "14", (v) => (block.zoom = v), "number"))); bodyEl.appendChild(r); return; }
   if (t === "buttons") {
-    bodyEl.appendChild(makeField("Выравнивание", makeSelect([{ value: "left", label: "По левому краю" }, { value: "center", label: "По центру" }, { value: "right", label: "По правому краю" }], block.align || "center", (v) => (block.align = v))));
+    bodyEl.appendChild(makeField("Выравнивание", makeSelect(ALIGN_OPTS, block.align || "center", (v) => (block.align = v))));
     block.buttons = Array.isArray(block.buttons) ? block.buttons : [];
     block.buttons.forEach((bc, idx) => {
       const box = document.createElement("div"); box.className = "sub-block"; const r = document.createElement("div"); r.className = "row-2";
-      r.append(makeField("Действие", makeSelect([{ value: "url", label: "Открыть ссылку" }, { value: "copy_text", label: "Скопировать текст" }, { value: "web_app", label: "Mini App (только ЛС)" }, { value: "switch_inline_query", label: "Inline-запрос" }], bc.button_type || "url", (v) => (bc.button_type = v))), makeField("Стиль", makeSelect([{ value: "default", label: "Нейтральный" }, { value: "primary", label: "Основной" }, { value: "success", label: "Успех" }, { value: "danger", label: "Акцент" }, { value: "link", label: "Ссылка" }], bc.style || "default", (v) => (bc.style = v))));
-      box.append(makeField("Подпись кнопки", makeInput(bc.text, "Подробнее", (v) => (bc.text = v))), r, makeField("URL, текст или запрос", makeInput(bc.value, "https://...", (v) => (bc.value = v))), makeBtn("Удалить кнопку", "btn btn--danger btn--sm", () => { pushUndoSnapshot(); block.buttons.splice(idx, 1); scheduleAutosave(); renderBlocks(); }));
+      r.append(makeField("Действие", makeSelect([{ value: "url", label: "Открыть ссылку" }, { value: "callback_data", label: "Callback (data)" }, { value: "copy_text", label: "Скопировать текст" }, { value: "web_app", label: "Mini App (только ЛС)" }, { value: "switch_inline_query", label: "Inline-запрос" }], bc.button_type || "url", (v) => (bc.button_type = v))), makeField("Стиль", makeSelect(STYLE_OPTS, bc.style || "default", (v) => (bc.style = v))));
+      box.append(makeField("Подпись кнопки", makeInput(bc.text, "Подробнее", (v) => (bc.text = v))), r, makeField("URL, текст, callback data или запрос", makeInput(bc.value, "https://...", (v) => (bc.value = v))), makeBtn("Удалить кнопку", "btn btn--danger btn--sm", () => { pushUndoSnapshot(); block.buttons.splice(idx, 1); scheduleAutosave(); renderBlocks(); }));
       bodyEl.appendChild(box);
     });
     bodyEl.appendChild(makeBtn("Добавить кнопку", "btn btn--secondary btn--sm", () => { pushUndoSnapshot(); block.buttons.push({ text: "Кнопка", button_type: "url", style: "default", value: "https://" }); scheduleAutosave(); renderBlocks(); })); return;
+  }
+  if (t === "widget") {
+    if (!block.widget_id) block.widget_id = newWidgetId();
+    const wk = block.widget_kind || "bookmark";
+    const row = document.createElement("div"); row.className = "row-2";
+    row.append(makeField("Выравнивание", makeSelect(ALIGN_OPTS, block.align || "center", (v) => (block.align = v))), makeField("Стиль кнопки", makeSelect(STYLE_OPTS, block.style || "primary", (v) => (block.style = v))));
+    bodyEl.appendChild(row);
+    if (wk === "bookmark") {
+      bodyEl.append(makeField("Текст кнопки", makeInput(block.label, "Сохранить в закладки", (v) => (block.label = v))), makeField("Ответ при нажатии", makeInput(block.reply_text, "Статья сохранена в личный чат с ботом!", (v) => (block.reply_text = v))));
+    } else if (wk === "cta") {
+      bodyEl.append(
+        makeField("Текст кнопки", makeInput(block.label, "Получить материал", (v) => (block.label = v))),
+        makeField("Мгновенный ответ (alert до 200 симв.)", makeInput(block.reply_text, "Готово!", (v) => (block.reply_text = v))),
+        makeField("Сообщение в ЛС читателю (необязательно)", makePlainTextarea(block.dm_text, "Если заполнить, бот отправит этот текст в личный чат (сработает и для новых читателей через start-ссылку).", (v) => (block.dm_text = v)))
+      );
+    } else if (wk === "quiz") {
+      bodyEl.appendChild(makeField("Вопрос над кнопками (необязательно)", makeFormattedField(block.question, "Какой вариант выберете?", (v) => (block.question = v), { singleLine: true })));
+      block.options = Array.isArray(block.options) ? block.options : [];
+      block.options.forEach((opt, oIdx) => {
+        const sub = document.createElement("div"); sub.className = "sub-block";
+        sub.append(
+          makeField(`Вариант #${oIdx + 1}`, makeInput(opt.text, "Ответ", (v) => (opt.text = v))),
+          makeField("Комментарий в alert", makeInput(opt.reply_text, "Показывается после голосования вместе с %", (v) => (opt.reply_text = v))),
+          makeBtn("Удалить вариант", "btn btn--danger btn--sm", () => { pushUndoSnapshot(); block.options.splice(oIdx, 1); scheduleAutosave(); renderBlocks(); })
+        );
+        bodyEl.appendChild(sub);
+      });
+      if (block.options.length < MAX_QUIZ_OPTIONS) {
+        bodyEl.appendChild(makeBtn("Добавить вариант", "btn btn--secondary btn--sm", () => { pushUndoSnapshot(); block.options.push({ text: `Вариант ${block.options.length + 1}`, reply_text: "" }); scheduleAutosave(); renderBlocks(); }));
+      }
+    }
+    return;
   }
   if (t === "divider") { const n = document.createElement("div"); n.className = "section-hint"; n.style.marginBottom = "0"; n.textContent = "Горизонтальная линия между разделами статьи."; bodyEl.appendChild(n); return; }
   if (t === "footer") bodyEl.append(makeFormattedField(block.text, "Подпись, дата или примечание", (v) => (block.text = v)));
 }
 
 function buildBlockTypeHeader(block, index, blocks) {
-  if (!isTextBlock(block.type)) { const s = document.createElement("span"); s.className = "block-row__type"; s.textContent = getBlockLabel(block.type); return s; }
+  if (!isTextBlock(block.type)) { const s = document.createElement("span"); s.className = "block-row__type"; s.textContent = getBlockTitle(block); return s; }
   const sel = document.createElement("select"); sel.className = "block-type-select"; sel.setAttribute("aria-label", `Тип блока ${index + 1}`);
   for (const tn of TEXT_BLOCK_TYPES) { const o = document.createElement("option"); o.value = tn; o.textContent = getBlockLabel(tn); if (tn === block.type) o.selected = true; sel.appendChild(o); }
   sel.addEventListener("change", () => { if (sel.value === block.type) return; pushUndoSnapshot(); blocks[index] = convertTextBlock(block, sel.value); scheduleAutosave(); renderBlocks(); haptic("light"); });
@@ -942,7 +958,13 @@ function renderBlocks() {
     const ctrls = document.createElement("div"); ctrls.className = "block-row__controls";
     if (isTextBlock(block.type)) { const em = makeBtn("Эмодзи", "icon-btn", toggleEmojiPicker); em.addEventListener("mousedown", (e) => e.preventDefault()); ctrls.appendChild(em); }
     const snip = makeBtn("⊞", "icon-btn", () => saveSnippetFromBlock(block)); snip.title = "Сохранить блок как сниппет";
-    const dup = makeBtn("⧉", "icon-btn", () => { pushUndoSnapshot(); blocks.splice(index + 1, 0, JSON.parse(JSON.stringify(block))); scheduleAutosave(); renderBlocks(); showToast("Блок продублирован"); }); dup.title = "Дублировать блок";
+    const dup = makeBtn("⧉", "icon-btn", () => {
+      pushUndoSnapshot();
+      const copy = JSON.parse(JSON.stringify(block));
+      if (copy.widget_id) copy.widget_id = newWidgetId();
+      blocks.splice(index + 1, 0, copy);
+      scheduleAutosave(); renderBlocks(); showToast("Блок продублирован");
+    }); dup.title = "Дублировать блок";
     ctrls.append(
       snip, dup,
       makeBtn("↑", "icon-btn", () => { if (index === 0) return; pushUndoSnapshot(); [blocks[index - 1], blocks[index]] = [blocks[index], blocks[index - 1]]; scheduleAutosave(); renderBlocks(); }),
@@ -957,8 +979,7 @@ function renderBlocks() {
 }
 
 function renderPalette() {
-  els.blockPalette.innerHTML = "";
-  els.addBlockGrid.innerHTML = "";
+  els.blockPalette.innerHTML = ""; els.addBlockGrid.innerHTML = "";
   for (const item of BLOCK_CATALOG) {
     els.blockPalette.appendChild(makeBtn(item.label, "palette-btn", () => appendNewBlock(item.type)));
     els.addBlockGrid.appendChild(makeBtn(item.label, "palette-btn", () => appendNewBlock(item.type)));
@@ -1086,15 +1107,16 @@ function bindEvents() {
   els.btnCalPrev.addEventListener("click", () => { state.calMonth -= 1; if (state.calMonth < 0) { state.calMonth = 11; state.calYear -= 1; } loadAndRenderCalendar(); });
   els.btnCalNext.addEventListener("click", () => { state.calMonth += 1; if (state.calMonth > 11) { state.calMonth = 0; state.calYear += 1; } loadAndRenderCalendar(); });
 
+  els.btnOpenAnalytics.addEventListener("click", openAnalyticsModal);
+  els.btnCloseAnalytics.addEventListener("click", closeAnalyticsModal);
+  els.btnRefreshAnalytics.addEventListener("click", loadAndRenderAnalytics);
+
   els.btnOpenSettings.addEventListener("click", openSettingsModal);
   els.btnCloseSettings.addEventListener("click", closeSettingsModal);
   els.btnCancelSettings.addEventListener("click", closeSettingsModal);
   els.btnSaveSettings.addEventListener("click", saveSettings);
   els.btnAddVariable.addEventListener("click", () => addVarRowToDom("", ""));
-  els.btnDetectTimezone.addEventListener("click", () => {
-    const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (detected) els.settingsTimezoneInput.value = detected;
-  });
+  els.btnDetectTimezone.addEventListener("click", () => { const detected = Intl.DateTimeFormat().resolvedOptions().timeZone; if (detected) els.settingsTimezoneInput.value = detected; });
 
   els.btnOpenAddBlock.addEventListener("click", openAddBlockModal);
   els.btnCloseAddBlock.addEventListener("click", closeAddBlockModal);
@@ -1160,7 +1182,7 @@ function bindEvents() {
     } catch (e) { showToast(e.message, true); } finally { els.btnSaveSnippetEdit.disabled = false; }
   });
 
-  [[els.calendarModal, "calendar", closeCalendarModal], [els.settingsModal, "settings", closeSettingsModal], [els.addBlockModal, "add-block", closeAddBlockModal], [els.importModal, "import", closeImportModal], [els.revisionsModal, "revisions", closeRevisionsModal], [els.coverModal, "cover", closeCoverModal], [els.templatesModal, "templates", closeTemplatesModal], [els.snippetEditModal, "snippet-edit", closeSnippetEditModal]]
+  [[els.analyticsModal, "analytics", closeAnalyticsModal], [els.calendarModal, "calendar", closeCalendarModal], [els.settingsModal, "settings", closeSettingsModal], [els.addBlockModal, "add-block", closeAddBlockModal], [els.importModal, "import", closeImportModal], [els.revisionsModal, "revisions", closeRevisionsModal], [els.coverModal, "cover", closeCoverModal], [els.templatesModal, "templates", closeTemplatesModal], [els.snippetEditModal, "snippet-edit", closeSnippetEditModal]]
     .forEach(([el, k, fn]) => el.addEventListener("click", (e) => { if (e.target.dataset?.closeModal === k) fn(); }));
 
   els.articlesFilters.addEventListener("click", (e) => {
@@ -1196,6 +1218,7 @@ function bindEvents() {
       if (isModalOpen(els.snippetEditModal)) closeSnippetEditModal();
       else if (isModalOpen(els.templatesModal)) closeTemplatesModal();
       else if (isModalOpen(els.coverModal)) closeCoverModal();
+      else if (isModalOpen(els.analyticsModal)) closeAnalyticsModal();
       else if (isModalOpen(els.revisionsModal)) closeRevisionsModal();
       else if (isModalOpen(els.addBlockModal)) closeAddBlockModal();
       else if (isModalOpen(els.calendarModal)) closeCalendarModal();
@@ -1255,6 +1278,7 @@ function bindEvents() {
       if (isModalOpen(els.snippetEditModal)) { closeSnippetEditModal(); return; }
       if (isModalOpen(els.templatesModal)) { closeTemplatesModal(); return; }
       if (isModalOpen(els.coverModal)) { closeCoverModal(); return; }
+      if (isModalOpen(els.analyticsModal)) { closeAnalyticsModal(); return; }
       if (isModalOpen(els.revisionsModal)) { closeRevisionsModal(); return; }
       if (isModalOpen(els.addBlockModal)) { closeAddBlockModal(); return; }
       if (isModalOpen(els.calendarModal)) { closeCalendarModal(); return; }
@@ -1289,6 +1313,7 @@ async function bootstrap() {
     ]);
     state.user = meRes.user; state.limits = meRes.limits;
     if (meRes.settings?.timezone) state.userSettings = meRes.settings;
+    els.scheduleTzHint.textContent = activeTz();
     state.articles = articlesRes.items; state.channels = channelsRes.items; state.media = mediaRes.items;
     setEmojiPacks(emojiRes.items || []); state.snippets = snipRes.items || [];
     renderArticlesList(); updateUsagePill(); switchView("articles");

@@ -1,4 +1,4 @@
-"""Асинхронный репозиторий Supabase PostgreSQL (user_settings, календарь, пропагация сниппетов в статьи и шаблоны)."""
+"""Асинхронный репозиторий Supabase PostgreSQL (Этап 3: закладки, клики, голосования + аналитика)."""
 
 import json
 import uuid
@@ -109,6 +109,37 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_snippets_user_kind_updated ON public.snippets (user_id, kind, updated_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_snippets_blocks_gin ON public.snippets USING GIN (blocks jsonb_path_ops)",
     """
+    CREATE TABLE IF NOT EXISTS public.article_button_events (
+        id TEXT PRIMARY KEY,
+        article_id TEXT NOT NULL REFERENCES public.articles (id) ON DELETE CASCADE,
+        widget_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        option_index INTEGER,
+        voter_user_id BIGINT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_btn_events_article_widget ON public.article_button_events (article_id, widget_id)",
+    """
+    CREATE TABLE IF NOT EXISTS public.article_quiz_votes (
+        article_id TEXT NOT NULL REFERENCES public.articles (id) ON DELETE CASCADE,
+        widget_id TEXT NOT NULL,
+        voter_user_id BIGINT NOT NULL,
+        option_index INTEGER NOT NULL,
+        voted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (article_id, widget_id, voter_user_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS public.article_bookmarks (
+        user_id BIGINT NOT NULL,
+        article_id TEXT NOT NULL REFERENCES public.articles (id) ON DELETE CASCADE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (user_id, article_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_bookmarks_user_created ON public.article_bookmarks (user_id, created_at DESC)",
+    """
     CREATE TABLE IF NOT EXISTS public.channels (
         user_id BIGINT NOT NULL,
         chat_id BIGINT NOT NULL,
@@ -179,6 +210,9 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     "ALTER TABLE public.scheduled_posts ENABLE ROW LEVEL SECURITY",
     "ALTER TABLE public.article_revisions ENABLE ROW LEVEL SECURITY",
     "ALTER TABLE public.snippets ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE public.article_button_events ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE public.article_quiz_votes ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE public.article_bookmarks ENABLE ROW LEVEL SECURITY",
     "ALTER TABLE public.channels ENABLE ROW LEVEL SECURITY",
     "ALTER TABLE public.media_assets ENABLE ROW LEVEL SECURITY",
     "ALTER TABLE public.custom_emoji_packs ENABLE ROW LEVEL SECURITY",
@@ -335,7 +369,7 @@ class Database:
             "file_size": int(row["file_size"]), "created_at": _to_iso(row["created_at"]),
         }
 
-    # --- Настройки профиля (часовой пояс + переменные) ---
+    # --- Настройки профиля ---
 
     async def get_user_settings(self, user_id: int) -> dict[str, Any]:
         async with self.pool.acquire() as conn:
@@ -353,15 +387,7 @@ class Database:
         now = _utc_now()
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
-                """
-                INSERT INTO public.user_settings (user_id, timezone, variables, updated_at)
-                VALUES ($1, $2, $3::jsonb, $4)
-                ON CONFLICT (user_id) DO UPDATE SET
-                    timezone = EXCLUDED.timezone,
-                    variables = EXCLUDED.variables,
-                    updated_at = EXCLUDED.updated_at
-                RETURNING timezone, variables, updated_at
-                """,
+                "INSERT INTO public.user_settings (user_id, timezone, variables, updated_at) VALUES ($1,$2,$3::jsonb,$4) ON CONFLICT (user_id) DO UPDATE SET timezone=EXCLUDED.timezone, variables=EXCLUDED.variables, updated_at=EXCLUDED.updated_at RETURNING timezone, variables, updated_at",
                 user_id, timezone_name, json.dumps(variables, ensure_ascii=False), now,
             )
         raw_vars = _parse_jsonb(row["variables"], {})
@@ -400,15 +426,8 @@ class Database:
                        COALESCE(sch.pending_count, 0) AS scheduled_count,
                        (COALESCE(pub.active_count, 0) > 0 AND a.updated_at > pub.max_edited_at) AS has_unpublished_changes
                 FROM public.articles a
-                LEFT JOIN (
-                    SELECT article_id, COUNT(*) FILTER (WHERE status = 'active') AS active_count,
-                           MAX(last_edited_at) FILTER (WHERE status = 'active') AS max_edited_at
-                    FROM public.article_publications GROUP BY article_id
-                ) pub ON pub.article_id = a.id
-                LEFT JOIN (
-                    SELECT article_id, COUNT(*) FILTER (WHERE status IN ('pending', 'sending')) AS pending_count
-                    FROM public.scheduled_posts GROUP BY article_id
-                ) sch ON sch.article_id = a.id
+                LEFT JOIN (SELECT article_id, COUNT(*) FILTER (WHERE status = 'active') AS active_count, MAX(last_edited_at) FILTER (WHERE status = 'active') AS max_edited_at FROM public.article_publications GROUP BY article_id) pub ON pub.article_id = a.id
+                LEFT JOIN (SELECT article_id, COUNT(*) FILTER (WHERE status IN ('pending', 'sending')) AS pending_count FROM public.scheduled_posts GROUP BY article_id) sch ON sch.article_id = a.id
                 WHERE {where_sql}
                 ORDER BY COALESCE(a.deleted_at, a.updated_at) DESC
                 LIMIT ${li} OFFSET ${oi}
@@ -426,15 +445,8 @@ class Database:
                        COALESCE(sch.pending_count, 0) AS scheduled_count,
                        (COALESCE(pub.active_count, 0) > 0 AND a.updated_at > pub.max_edited_at) AS has_unpublished_changes
                 FROM public.articles a
-                LEFT JOIN (
-                    SELECT article_id, COUNT(*) FILTER (WHERE status = 'active') AS active_count,
-                           MAX(last_edited_at) FILTER (WHERE status = 'active') AS max_edited_at
-                    FROM public.article_publications GROUP BY article_id
-                ) pub ON pub.article_id = a.id
-                LEFT JOIN (
-                    SELECT article_id, COUNT(*) FILTER (WHERE status IN ('pending', 'sending')) AS pending_count
-                    FROM public.scheduled_posts GROUP BY article_id
-                ) sch ON sch.article_id = a.id
+                LEFT JOIN (SELECT article_id, COUNT(*) FILTER (WHERE status = 'active') AS active_count, MAX(last_edited_at) FILTER (WHERE status = 'active') AS max_edited_at FROM public.article_publications GROUP BY article_id) pub ON pub.article_id = a.id
+                LEFT JOIN (SELECT article_id, COUNT(*) FILTER (WHERE status IN ('pending', 'sending')) AS pending_count FROM public.scheduled_posts GROUP BY article_id) sch ON sch.article_id = a.id
                 WHERE a.id = $1 AND a.user_id = $2 {clause}
                 """,
                 article_id, user_id,
@@ -447,6 +459,24 @@ class Database:
                 sch_rows = await conn.fetch("SELECT s.*, a.title AS article_title FROM public.scheduled_posts s JOIN public.articles a ON a.id=s.article_id WHERE s.article_id=$1 AND s.user_id=$2 AND s.status IN ('pending','sending','failed') ORDER BY s.scheduled_for ASC", article_id, user_id)
                 article["publications"] = [self._row_to_publication(r) for r in pub_rows]
                 article["scheduled_posts"] = [self._row_to_scheduled(r) for r in sch_rows]
+        return article
+
+    async def get_public_article(self, article_id: str) -> dict[str, Any] | None:
+        """Возвращает статью и флаг наличия активных публикаций для обработки callback-кнопок читателей."""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT a.*,
+                       EXISTS (SELECT 1 FROM public.article_publications p WHERE p.article_id = a.id AND p.status = 'active') AS is_published
+                FROM public.articles a
+                WHERE a.id = $1 AND a.deleted_at IS NULL
+                """,
+                article_id,
+            )
+        if row is None:
+            return None
+        article = self._row_to_article(row)
+        article["is_published"] = bool(row["is_published"])
         return article
 
     async def create_article(self, user_id: int, title: str, blocks: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str, Any]:
@@ -504,10 +534,7 @@ class Database:
         pid, now = _new_hex_id(), _utc_now()
         async with self.pool.acquire() as conn:
             async with conn.transaction():
-                row = await conn.fetchrow(
-                    "INSERT INTO public.article_publications (id, article_id, user_id, channel_id, message_id, channel_title, channel_username, delivery_mode, content_hash, status, published_at, last_edited_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'active',$10,$10) RETURNING *",
-                    pid, article_id, user_id, channel_id, message_id, channel_title, channel_username, delivery_mode, content_hash, now,
-                )
+                row = await conn.fetchrow("INSERT INTO public.article_publications (id, article_id, user_id, channel_id, message_id, channel_title, channel_username, delivery_mode, content_hash, status, published_at, last_edited_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'active',$10,$10) RETURNING *", pid, article_id, user_id, channel_id, message_id, channel_title, channel_username, delivery_mode, content_hash, now)
                 await conn.execute("UPDATE public.articles SET published_channel_id=$1, published_message_id=$2, published_at=$3 WHERE id=$4 AND user_id=$5", channel_id, message_id, now, article_id, user_id)
         return self._row_to_publication(row)
 
@@ -543,50 +570,159 @@ class Database:
                     await conn.execute("UPDATE public.articles SET published_channel_id=$1, published_message_id=$2, published_at=$3 WHERE id=$4 AND user_id=$5", latest["channel_id"], latest["message_id"], latest["published_at"], row["article_id"], user_id)
 
     async def list_calendar_items(self, user_id: int, start_utc: datetime, end_utc: datetime) -> dict[str, list[dict[str, Any]]]:
-        """Возвращает запланированные и опубликованные посты за период для контент-календаря."""
         async with self.pool.acquire() as conn:
-            sch_rows = await conn.fetch(
-                """
-                SELECT s.*, a.title AS article_title
-                FROM public.scheduled_posts s
-                JOIN public.articles a ON a.id = s.article_id
-                WHERE s.user_id = $1
-                  AND a.deleted_at IS NULL
-                  AND s.status IN ('pending', 'sending', 'failed')
-                  AND s.scheduled_for >= $2 AND s.scheduled_for <= $3
-                ORDER BY s.scheduled_for ASC
-                """,
-                user_id, start_utc, end_utc,
+            sch_rows = await conn.fetch("SELECT s.*, a.title AS article_title FROM public.scheduled_posts s JOIN public.articles a ON a.id=s.article_id WHERE s.user_id=$1 AND a.deleted_at IS NULL AND s.status IN ('pending','sending','failed') AND s.scheduled_for>=$2 AND s.scheduled_for<=$3 ORDER BY s.scheduled_for ASC", user_id, start_utc, end_utc)
+            pub_rows = await conn.fetch("SELECT p.*, a.title AS article_title FROM public.article_publications p JOIN public.articles a ON a.id=p.article_id WHERE p.user_id=$1 AND a.deleted_at IS NULL AND p.status='active' AND p.published_at>=$2 AND p.published_at<=$3 ORDER BY p.published_at ASC", user_id, start_utc, end_utc)
+        return {"scheduled": [self._row_to_scheduled(r) for r in sch_rows], "published": [{**self._row_to_publication(r), "article_title": r["article_title"]} for r in pub_rows]}
+
+    # --- Интерактивные виджеты, закладки и аналитика (Этап 3) ---
+
+    async def record_button_event(self, *, article_id: str, widget_id: str, kind: str, voter_user_id: int, option_index: int | None = None) -> int:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO public.article_button_events (id, article_id, widget_id, kind, option_index, voter_user_id, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                _new_hex_id(), article_id, widget_id, kind, option_index, voter_user_id, _utc_now(),
             )
-            pub_rows = await conn.fetch(
-                """
-                SELECT p.*, a.title AS article_title
-                FROM public.article_publications p
-                JOIN public.articles a ON a.id = p.article_id
-                WHERE p.user_id = $1
-                  AND a.deleted_at IS NULL
-                  AND p.status = 'active'
-                  AND p.published_at >= $2 AND p.published_at <= $3
-                ORDER BY p.published_at ASC
-                """,
-                user_id, start_utc, end_utc,
+            total = await conn.fetchval(
+                "SELECT COUNT(*) FROM public.article_button_events WHERE article_id=$1 AND widget_id=$2 AND kind=$3",
+                article_id, widget_id, kind,
             )
-        scheduled = [self._row_to_scheduled(r) for r in sch_rows]
-        published = [
-            {**self._row_to_publication(r), "article_title": r["article_title"]}
-            for r in pub_rows
-        ]
-        return {"scheduled": scheduled, "published": published}
+        return int(total or 0)
+
+    async def record_quiz_vote(self, *, article_id: str, widget_id: str, voter_user_id: int, option_index: int) -> dict[int, int]:
+        now = _utc_now()
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    """
+                    INSERT INTO public.article_quiz_votes (article_id, widget_id, voter_user_id, option_index, voted_at)
+                    VALUES ($1, $2, $3, $4, $5)
+                    ON CONFLICT (article_id, widget_id, voter_user_id) DO UPDATE SET
+                        option_index = EXCLUDED.option_index,
+                        voted_at = EXCLUDED.voted_at
+                    """,
+                    article_id, widget_id, voter_user_id, option_index, now,
+                )
+                await conn.execute(
+                    "INSERT INTO public.article_button_events (id, article_id, widget_id, kind, option_index, voter_user_id, created_at) VALUES ($1,$2,$3,'quiz',$4,$5,$6)",
+                    _new_hex_id(), article_id, widget_id, option_index, voter_user_id, now,
+                )
+                rows = await conn.fetch(
+                    "SELECT option_index, COUNT(*) AS cnt FROM public.article_quiz_votes WHERE article_id=$1 AND widget_id=$2 GROUP BY option_index",
+                    article_id, widget_id,
+                )
+        return {int(r["option_index"]): int(r["cnt"]) for r in rows}
+
+    async def add_bookmark(self, user_id: int, article_id: str) -> None:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO public.article_bookmarks (user_id, article_id, created_at) VALUES ($1, $2, $3) ON CONFLICT (user_id, article_id) DO NOTHING",
+                user_id, article_id, _utc_now(),
+            )
+
+    async def list_user_bookmarks(self, user_id: int, *, limit: int = 20) -> list[dict[str, Any]]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT a.id, a.title, b.created_at AS bookmarked_at
+                FROM public.article_bookmarks b
+                JOIN public.articles a ON a.id = b.article_id
+                WHERE b.user_id = $1 AND a.deleted_at IS NULL
+                ORDER BY b.created_at DESC
+                LIMIT $2
+                """,
+                user_id, limit,
+            )
+        return [{"article_id": r["id"], "title": r["title"], "bookmarked_at": _to_iso(r["bookmarked_at"])} for r in rows]
+
+    async def get_article_analytics(self, article_id: str, user_id: int) -> dict[str, Any]:
+        article = await self.get_article(article_id, user_id)
+        async with self.pool.acquire() as conn:
+            totals_row = await conn.fetchrow(
+                "SELECT COUNT(*) AS total_clicks, COUNT(DISTINCT voter_user_id) AS unique_users FROM public.article_button_events WHERE article_id=$1",
+                article_id,
+            )
+            bookmark_count = int(
+                await conn.fetchval("SELECT COUNT(*) FROM public.article_bookmarks WHERE article_id=$1", article_id) or 0
+            )
+            widget_rows = await conn.fetch(
+                "SELECT widget_id, kind, COUNT(*) AS clicks, COUNT(DISTINCT voter_user_id) AS unique_users FROM public.article_button_events WHERE article_id=$1 GROUP BY widget_id, kind",
+                article_id,
+            )
+            quiz_rows = await conn.fetch(
+                "SELECT widget_id, option_index, COUNT(*) AS votes FROM public.article_quiz_votes WHERE article_id=$1 GROUP BY widget_id, option_index ORDER BY option_index ASC",
+                article_id,
+            )
+
+        stats_by_wid = {
+            r["widget_id"]: {"clicks": int(r["clicks"]), "unique_users": int(r["unique_users"])}
+            for r in widget_rows
+        }
+        quiz_by_wid: dict[str, dict[int, int]] = {}
+        for qr in quiz_rows:
+            quiz_by_wid.setdefault(qr["widget_id"], {})[int(qr["option_index"])] = int(qr["votes"])
+
+        widgets_report: list[dict[str, Any]] = []
+        for idx, block in enumerate(article.get("blocks", []), start=1):
+            if not isinstance(block, dict):
+                continue
+            btype = block.get("type")
+            if btype == "widget":
+                wid = str(block.get("widget_id") or "")
+                wkind = str(block.get("widget_kind") or "cta")
+                wstats = stats_by_wid.get(wid, {"clicks": 0, "unique_users": 0})
+                entry: dict[str, Any] = {
+                    "block_index": idx,
+                    "widget_id": wid,
+                    "kind": wkind,
+                    "label": block.get("question") or block.get("label") or wkind,
+                    "clicks": wstats["clicks"],
+                    "unique_users": wstats["unique_users"],
+                }
+                if wkind == "quiz":
+                    vote_map = quiz_by_wid.get(wid, {})
+                    total_votes = sum(vote_map.values())
+                    options_stats = []
+                    for o_idx, opt in enumerate(block.get("options", [])):
+                        cnt = vote_map.get(o_idx, 0)
+                        pct = round((cnt / total_votes) * 100) if total_votes > 0 else 0
+                        options_stats.append({
+                            "text": str(opt.get("text") if isinstance(opt, dict) else opt),
+                            "votes": cnt,
+                            "percent": pct,
+                        })
+                    entry["total_votes"] = total_votes
+                    entry["options"] = options_stats
+                widgets_report.append(entry)
+            elif btype == "buttons":
+                wid = str(block.get("widget_id") or "")
+                for b_idx, btn in enumerate(block.get("buttons", [])):
+                    if isinstance(btn, dict) and btn.get("button_type") == "callback_data" and wid:
+                        wstats = stats_by_wid.get(wid, {"clicks": 0, "unique_users": 0})
+                        widgets_report.append({
+                            "block_index": idx,
+                            "widget_id": wid,
+                            "kind": "callback",
+                            "label": str(btn.get("text") or "Кнопка"),
+                            "clicks": wstats["clicks"],
+                            "unique_users": wstats["unique_users"],
+                        })
+                        break
+
+        return {
+            "article_id": article_id,
+            "total_clicks": int(totals_row["total_clicks"]) if totals_row else 0,
+            "unique_readers": int(totals_row["unique_users"]) if totals_row else 0,
+            "bookmarks": bookmark_count,
+            "widgets": widgets_report,
+        }
 
     # --- Отложенный постинг ---
 
     async def create_scheduled_post(self, *, article_id: str, user_id: int, channel_id: int, channel_title: str, scheduled_for: datetime, disable_notification: bool, protect_content: bool, delivery_mode: str) -> dict[str, Any]:
         sid, now = _new_hex_id(), _utc_now()
         async with self.pool.acquire() as conn:
-            row = await conn.fetchrow(
-                "INSERT INTO public.scheduled_posts (id, article_id, user_id, channel_id, channel_title, scheduled_for, disable_notification, protect_content, delivery_mode, status, attempts, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',0,$10,$10) RETURNING *",
-                sid, article_id, user_id, channel_id, channel_title, scheduled_for, disable_notification, protect_content, delivery_mode, now,
-            )
+            row = await conn.fetchrow("INSERT INTO public.scheduled_posts (id, article_id, user_id, channel_id, channel_title, scheduled_for, disable_notification, protect_content, delivery_mode, status, attempts, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',0,$10,$10) RETURNING *", sid, article_id, user_id, channel_id, channel_title, scheduled_for, disable_notification, protect_content, delivery_mode, now)
         return self._row_to_scheduled(row)
 
     async def list_scheduled_posts(self, user_id: int, *, article_id: str | None = None) -> list[dict[str, Any]]:
@@ -613,17 +749,7 @@ class Database:
 
     async def claim_due_scheduled_posts(self, batch_size: int) -> list[dict[str, Any]]:
         async with self.pool.acquire() as conn:
-            rows = await conn.fetch(
-                """
-                UPDATE public.scheduled_posts SET status='sending', locked_at=NOW(), attempts=attempts+1, updated_at=NOW()
-                WHERE id IN (
-                    SELECT s.id FROM public.scheduled_posts s JOIN public.articles a ON a.id=s.article_id
-                    WHERE s.status='pending' AND s.scheduled_for <= NOW() AND a.deleted_at IS NULL
-                    ORDER BY s.scheduled_for ASC LIMIT $1 FOR UPDATE SKIP LOCKED
-                ) RETURNING *
-                """,
-                batch_size,
-            )
+            rows = await conn.fetch("UPDATE public.scheduled_posts SET status='sending', locked_at=NOW(), attempts=attempts+1, updated_at=NOW() WHERE id IN (SELECT s.id FROM public.scheduled_posts s JOIN public.articles a ON a.id=s.article_id WHERE s.status='pending' AND s.scheduled_for<=NOW() AND a.deleted_at IS NULL ORDER BY s.scheduled_for ASC LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING *", batch_size)
         return [self._row_to_scheduled(r) for r in rows]
 
     async def mark_scheduled_sent(self, schedule_id: str, message_id: int) -> None:
@@ -636,14 +762,8 @@ class Database:
 
     # --- Версии ---
 
-    async def _insert_revision_tx(
-        self, conn: asyncpg.Connection, *, article_id: str, user_id: int, title: str,
-        blocks: list[dict[str, Any]], settings: dict[str, Any], reason: str, now: datetime,
-    ) -> asyncpg.Record:
-        row = await conn.fetchrow(
-            "INSERT INTO public.article_revisions (id, article_id, user_id, title, blocks, settings, reason, created_at) VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8) RETURNING id, article_id, title, reason, created_at, jsonb_array_length(blocks) AS blocks_count",
-            _new_hex_id(), article_id, user_id, title, json.dumps(blocks, ensure_ascii=False), json.dumps(settings, ensure_ascii=False), reason, now,
-        )
+    async def _insert_revision_tx(self, conn: asyncpg.Connection, *, article_id: str, user_id: int, title: str, blocks: list[dict[str, Any]], settings: dict[str, Any], reason: str, now: datetime) -> asyncpg.Record:
+        row = await conn.fetchrow("INSERT INTO public.article_revisions (id, article_id, user_id, title, blocks, settings, reason, created_at) VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8) RETURNING id, article_id, title, reason, created_at, jsonb_array_length(blocks) AS blocks_count", _new_hex_id(), article_id, user_id, title, json.dumps(blocks, ensure_ascii=False), json.dumps(settings, ensure_ascii=False), reason, now)
         await conn.execute("DELETE FROM public.article_revisions WHERE article_id=$1 AND id NOT IN (SELECT id FROM public.article_revisions WHERE article_id=$1 ORDER BY created_at DESC, id DESC LIMIT $2)", article_id, MAX_REVISIONS_PER_ARTICLE)
         return row
 
@@ -665,14 +785,11 @@ class Database:
             raise NotFoundError("Версия статьи не найдена")
         return self._row_to_revision(row)
 
-    # --- Шаблоны и сниппеты (пропагация и в статьи, и в шаблоны) ---
+    # --- Шаблоны и сниппеты ---
 
     async def list_snippets(self, user_id: int, *, kind: str | None = None) -> list[dict[str, Any]]:
         async with self.pool.acquire() as conn:
-            if kind:
-                rows = await conn.fetch("SELECT * FROM public.snippets WHERE user_id=$1 AND kind=$2 ORDER BY updated_at DESC", user_id, kind)
-            else:
-                rows = await conn.fetch("SELECT * FROM public.snippets WHERE user_id=$1 ORDER BY kind ASC, updated_at DESC", user_id)
+            rows = await conn.fetch("SELECT * FROM public.snippets WHERE user_id=$1 AND kind=$2 ORDER BY updated_at DESC", user_id, kind) if kind else await conn.fetch("SELECT * FROM public.snippets WHERE user_id=$1 ORDER BY kind ASC, updated_at DESC", user_id)
         return [self._row_to_snippet(r) for r in rows]
 
     async def get_snippet(self, snippet_id: str, user_id: int) -> dict[str, Any]:
@@ -684,8 +801,7 @@ class Database:
 
     async def create_snippet(self, *, user_id: int, kind: str, title: str, description: str, blocks: list[dict[str, Any]]) -> dict[str, Any]:
         async with self.pool.acquire() as conn:
-            count = int(await conn.fetchval("SELECT COUNT(*) FROM public.snippets WHERE user_id=$1", user_id) or 0)
-            if count >= MAX_SNIPPETS_PER_USER:
+            if int(await conn.fetchval("SELECT COUNT(*) FROM public.snippets WHERE user_id=$1", user_id) or 0) >= MAX_SNIPPETS_PER_USER:
                 raise ValidationError(f"Можно сохранить не более {MAX_SNIPPETS_PER_USER} шаблонов и сниппетов")
             sid, now = _new_hex_id(), _utc_now()
             stored = [{**b, "snippet_id": sid} for b in blocks] if kind == "snippet" else blocks
@@ -700,60 +816,33 @@ class Database:
             row = await conn.fetchrow("UPDATE public.snippets SET title=$1, description=$2, blocks=$3::jsonb, updated_at=$4 WHERE id=$5 AND user_id=$6 RETURNING *", title, description, json.dumps(stored, ensure_ascii=False), now, snippet_id, user_id)
         return self._row_to_snippet(row)
 
-    async def propagate_snippet_to_targets(
-        self, *, snippet_id: str, user_id: int, new_blocks: list[dict[str, Any]]
-    ) -> dict[str, int]:
-        """Массово обновляет сниппет во всех активных статьях (с автоснимком) и во всех личных шаблонах."""
+    async def propagate_snippet_to_targets(self, *, snippet_id: str, user_id: int, new_blocks: list[dict[str, Any]]) -> dict[str, int]:
         search_json = json.dumps([{"snippet_id": snippet_id}])
         tagged_replacement = [{**b, "snippet_id": snippet_id} for b in new_blocks]
         now = _utc_now()
-        updated_articles = 0
-        updated_templates = 0
-
+        updated_articles, updated_templates = 0, 0
         async with self.pool.acquire() as conn:
             async with conn.transaction():
-                article_rows = await conn.fetch(
-                    "SELECT id, title, blocks, settings FROM public.articles WHERE user_id=$1 AND deleted_at IS NULL AND blocks @> $2::jsonb",
-                    user_id, search_json,
-                )
-                for row in article_rows:
-                    cur_blocks = _parse_jsonb(row["blocks"], [])
-                    cur_settings = _parse_jsonb(row["settings"], {})
-                    next_blocks, changed = _replace_snippet_in_block_list(cur_blocks, snippet_id, tagged_replacement)
+                for row in await conn.fetch("SELECT id, title, blocks, settings FROM public.articles WHERE user_id=$1 AND deleted_at IS NULL AND blocks @> $2::jsonb", user_id, search_json):
+                    cur_b, cur_s = _parse_jsonb(row["blocks"], []), _parse_jsonb(row["settings"], {})
+                    next_b, changed = _replace_snippet_in_block_list(cur_b, snippet_id, tagged_replacement)
                     if changed:
-                        await self._insert_revision_tx(
-                            conn, article_id=row["id"], user_id=user_id, title=row["title"],
-                            blocks=cur_blocks, settings=cur_settings, reason="before_snippet_propagate", now=now,
-                        )
-                        await conn.execute(
-                            "UPDATE public.articles SET blocks=$1::jsonb, updated_at=$2 WHERE id=$3 AND user_id=$4",
-                            json.dumps(next_blocks, ensure_ascii=False), now, row["id"], user_id,
-                        )
+                        await self._insert_revision_tx(conn, article_id=row["id"], user_id=user_id, title=row["title"], blocks=cur_b, settings=cur_s, reason="before_snippet_propagate", now=now)
+                        await conn.execute("UPDATE public.articles SET blocks=$1::jsonb, updated_at=$2 WHERE id=$3 AND user_id=$4", json.dumps(next_b, ensure_ascii=False), now, row["id"], user_id)
                         updated_articles += 1
-
-                template_rows = await conn.fetch(
-                    "SELECT id, blocks FROM public.snippets WHERE user_id=$1 AND kind='template' AND blocks @> $2::jsonb",
-                    user_id, search_json,
-                )
-                for trow in template_rows:
-                    cur_tblocks = _parse_jsonb(trow["blocks"], [])
-                    next_tblocks, changed = _replace_snippet_in_block_list(cur_tblocks, snippet_id, tagged_replacement)
+                for trow in await conn.fetch("SELECT id, blocks FROM public.snippets WHERE user_id=$1 AND kind='template' AND blocks @> $2::jsonb", user_id, search_json):
+                    next_tb, changed = _replace_snippet_in_block_list(_parse_jsonb(trow["blocks"], []), snippet_id, tagged_replacement)
                     if changed:
-                        await conn.execute(
-                            "UPDATE public.snippets SET blocks=$1::jsonb, updated_at=$2 WHERE id=$3 AND user_id=$4",
-                            json.dumps(next_tblocks, ensure_ascii=False), now, trow["id"], user_id,
-                        )
+                        await conn.execute("UPDATE public.snippets SET blocks=$1::jsonb, updated_at=$2 WHERE id=$3 AND user_id=$4", json.dumps(next_tb, ensure_ascii=False), now, trow["id"], user_id)
                         updated_templates += 1
-
         return {"articles": updated_articles, "templates": updated_templates, "total": updated_articles + updated_templates}
 
     async def delete_snippet(self, snippet_id: str, user_id: int) -> None:
         async with self.pool.acquire() as conn:
-            did = await conn.fetchval("DELETE FROM public.snippets WHERE id=$1 AND user_id=$2 RETURNING id", snippet_id, user_id)
-        if did is None:
-            raise NotFoundError("Шаблон или сниппет не найден")
+            if await conn.fetchval("DELETE FROM public.snippets WHERE id=$1 AND user_id=$2 RETURNING id", snippet_id, user_id) is None:
+                raise NotFoundError("Шаблон или сниппет не найден")
 
-    # --- Каналы ---
+    # --- Каналы, медиа, эмодзи ---
 
     async def list_channels(self, user_id: int) -> list[dict[str, Any]]:
         async with self.pool.acquire() as conn:
@@ -768,11 +857,8 @@ class Database:
 
     async def delete_channel(self, user_id: int, chat_id: int) -> None:
         async with self.pool.acquire() as conn:
-            did = await conn.fetchval("DELETE FROM public.channels WHERE user_id=$1 AND chat_id=$2 RETURNING chat_id", user_id, chat_id)
-        if did is None:
-            raise NotFoundError("Канал не найден")
-
-    # --- Медиатека ---
+            if await conn.fetchval("DELETE FROM public.channels WHERE user_id=$1 AND chat_id=$2 RETURNING chat_id", user_id, chat_id) is None:
+                raise NotFoundError("Канал не найден")
 
     async def list_media(self, user_id: int, *, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
         async with self.pool.acquire() as conn:
@@ -811,8 +897,6 @@ class Database:
         async with self.pool.acquire() as conn:
             await conn.execute("UPDATE public.media_assets SET telegram_file_id=$1 WHERE id=$2 AND user_id=$3", telegram_file_id, media_id, user_id)
 
-    # --- Кастомные эмодзи ---
-
     async def upsert_emoji_pack(self, *, user_id: int, short_name: str, title: str, items: list[dict[str, Any]]) -> None:
         now = _utc_now()
         async with self.pool.acquire() as conn:
@@ -838,12 +922,7 @@ class Database:
             item_rows = await conn.fetch("SELECT pack_short_name, custom_emoji_id, emoji, position, thumbnail_file_id, is_animated, is_video, needs_repainting FROM public.custom_emoji_items WHERE pack_short_name=ANY($1::text[]) ORDER BY position ASC", names)
         by_pack: dict[str, list[dict[str, Any]]] = {n: [] for n in names}
         for r in item_rows:
-            by_pack[r["pack_short_name"]].append({
-                "custom_emoji_id": r["custom_emoji_id"], "emoji": r["emoji"],
-                "is_animated": bool(r["is_animated"]), "is_video": bool(r["is_video"]),
-                "needs_repainting": bool(r["needs_repainting"]),
-                "has_preview": bool(r["thumbnail_file_id"]) or (not r["is_animated"] and not r["is_video"]),
-            })
+            by_pack[r["pack_short_name"]].append({"custom_emoji_id": r["custom_emoji_id"], "emoji": r["emoji"], "is_animated": bool(r["is_animated"]), "is_video": bool(r["is_video"]), "needs_repainting": bool(r["needs_repainting"]), "has_preview": bool(r["thumbnail_file_id"]) or (not r["is_animated"] and not r["is_video"])})
         return [{"short_name": r["short_name"], "title": r["title"], "created_at": _to_iso(r["created_at"]), "items": by_pack.get(r["short_name"], [])} for r in pack_rows]
 
     async def delete_emoji_pack(self, user_id: int, short_name: str) -> list[str]:
@@ -852,8 +931,7 @@ class Database:
                 deleted_name = await conn.fetchval("DELETE FROM public.custom_emoji_packs WHERE user_id=$1 AND LOWER(short_name)=LOWER($2) RETURNING short_name", user_id, short_name)
                 if deleted_name is None:
                     raise NotFoundError("Пак эмодзи не найден")
-                refs = int(await conn.fetchval("SELECT COUNT(*) FROM public.custom_emoji_packs WHERE short_name=$1", deleted_name) or 0)
-                if refs > 0:
+                if int(await conn.fetchval("SELECT COUNT(*) FROM public.custom_emoji_packs WHERE short_name=$1", deleted_name) or 0) > 0:
                     return []
                 removed = await conn.fetch("DELETE FROM public.custom_emoji_items WHERE pack_short_name=$1 RETURNING thumb_storage_key", deleted_name)
                 return [str(r["thumb_storage_key"]) for r in removed if r["thumb_storage_key"]]

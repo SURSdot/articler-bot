@@ -1,4 +1,4 @@
-"""Компилятор блоков статьи в Telegram Rich HTML + подстановка умных переменных {{var}}."""
+"""Компилятор блоков статьи в Telegram Rich HTML (интерактивные виджеты, callback_data, переменные, GIF)."""
 
 import html
 import re
@@ -15,17 +15,21 @@ from config import (
     ALLOWED_EXTERNAL_MEDIA_SCHEMES,
     ALLOWED_LIST_TYPES,
     ALLOWED_URL_SCHEMES,
+    CALLBACK_DATA_MAX_BYTES,
     MAX_BUTTONS_PER_ROW,
+    MAX_QUIZ_OPTIONS,
     MAX_TABLE_COLS,
     MAX_TABLE_ROWS,
     MEDIA_ID_MAX_LEN,
     RICH_MESSAGE_MAX_BLOCKS,
     RICH_MESSAGE_MAX_CHARS,
     RICH_MESSAGE_MAX_MEDIA,
+    WIDGET_KINDS,
 )
 from exceptions import ValidationError
 
 ANCHOR_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+WIDGET_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
 MEDIA_ID_PATTERN: Final[re.Pattern[str]] = re.compile(rf"^[A-Za-z0-9_-]{{1,{MEDIA_ID_MAX_LEN}}}$")
 TIME_FORMAT_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[rwDdTt]{1,4}$")
 EMOJI_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\d{1,25}$")
@@ -84,6 +88,13 @@ def _escape_text(value: str) -> str:
     return html.escape(value, quote=False)
 
 
+def _validate_callback_data(raw_data: str, label: str) -> str:
+    data = raw_data.strip()
+    if not data or len(data.encode("utf-8")) > CALLBACK_DATA_MAX_BYTES:
+        raise ValidationError(f"callback_data кнопки «{label}» должен быть от 1 до {CALLBACK_DATA_MAX_BYTES} байт")
+    return data
+
+
 def _apply_vars_to_text(raw: str, variables: dict[str, str], *, escape_html: bool = True) -> str:
     if not raw or not variables or "{{" not in raw:
         return raw
@@ -98,10 +109,7 @@ def _apply_vars_to_text(raw: str, variables: dict[str, str], *, escape_html: boo
     return VAR_PLACEHOLDER_PATTERN.sub(repl, raw)
 
 
-def substitute_variables_in_blocks(
-    blocks: list[dict[str, Any]], variables: dict[str, str]
-) -> list[dict[str, Any]]:
-    """Подставляет известные переменные {{key}} в копии блоков, не затрагивая блоки code и math."""
+def substitute_variables_in_blocks(blocks: list[dict[str, Any]], variables: dict[str, str]) -> list[dict[str, Any]]:
     if not variables:
         return blocks
     result: list[dict[str, Any]] = []
@@ -113,53 +121,25 @@ def substitute_variables_in_blocks(
         if btype in {"code", "math"}:
             result.append(raw_block)
             continue
-
         block = dict(raw_block)
-        for text_key in ("text", "summary", "credit", "caption"):
+        for text_key in ("text", "summary", "credit", "caption", "question", "label"):
             if isinstance(block.get(text_key), str):
                 block[text_key] = _apply_vars_to_text(block[text_key], variables, escape_html=True)
-
         if isinstance(block.get("url"), str):
             block["url"] = _apply_vars_to_text(block["url"], variables, escape_html=False)
-
         if btype in {"bullet_list", "ordered_list"} and isinstance(block.get("items"), list):
-            block["items"] = [
-                _apply_vars_to_text(str(it), variables, escape_html=True) if not isinstance(it, dict) else it
-                for it in block["items"]
-            ]
+            block["items"] = [_apply_vars_to_text(str(it), variables, escape_html=True) if not isinstance(it, dict) else it for it in block["items"]]
         elif btype == "checklist" and isinstance(block.get("items"), list):
-            block["items"] = [
-                {**it, "text": _apply_vars_to_text(str(it.get("text", "")), variables, escape_html=True)}
-                if isinstance(it, dict)
-                else it
-                for it in block["items"]
-            ]
+            block["items"] = [{**it, "text": _apply_vars_to_text(str(it.get("text", "")), variables, escape_html=True)} if isinstance(it, dict) else it for it in block["items"]]
         elif btype == "table" and isinstance(block.get("rows"), list):
-            block["rows"] = [
-                [_apply_vars_to_text(str(cell), variables, escape_html=True) for cell in row]
-                if isinstance(row, list)
-                else row
-                for row in block["rows"]
-            ]
+            block["rows"] = [[_apply_vars_to_text(str(c), variables, escape_html=True) for c in row] if isinstance(row, list) else row for row in block["rows"]]
         elif btype == "buttons" and isinstance(block.get("buttons"), list):
-            block["buttons"] = [
-                {
-                    **btn,
-                    "text": _apply_vars_to_text(str(btn.get("text", "")), variables, escape_html=False),
-                    "value": _apply_vars_to_text(str(btn.get("value", "")), variables, escape_html=False),
-                }
-                if isinstance(btn, dict)
-                else btn
-                for btn in block["buttons"]
-            ]
-
+            block["buttons"] = [{**btn, "text": _apply_vars_to_text(str(btn.get("text", "")), variables, escape_html=False), "value": _apply_vars_to_text(str(btn.get("value", "")), variables, escape_html=False)} if isinstance(btn, dict) else btn for btn in block["buttons"]]
         result.append(block)
     return result
 
 
 class _TelegramInlineSanitizer(HTMLParser):
-    """Пропускает только безопасное инлайн-подмножество Telegram Rich HTML."""
-
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self._parts: list[str] = []
@@ -181,18 +161,15 @@ class _TelegramInlineSanitizer(HTMLParser):
                 return
             rendered_attrs = f' href="{_escape_attr(href)}"'
         elif canonical == "tg-time":
-            unix_str = attr_map.get("unix", "").strip()
-            fmt = attr_map.get("format", "").strip()
+            unix_str, fmt = attr_map.get("unix", "").strip(), attr_map.get("format", "").strip()
             if not unix_str.isdigit() or int(unix_str) > ALLOWED_TIME_UPPER_LIMIT:
                 return
-            rendered_attrs = f' unix="{unix_str}"'
-            if fmt and TIME_FORMAT_PATTERN.match(fmt):
-                rendered_attrs += f' format="{fmt}"'
+            rendered_attrs = f' unix="{unix_str}"' + (f' format="{fmt}"' if fmt and TIME_FORMAT_PATTERN.match(fmt) else "")
         elif canonical == "tg-emoji":
-            emoji_id = attr_map.get("emoji-id", "").strip()
-            if not EMOJI_ID_PATTERN.match(emoji_id):
+            eid = attr_map.get("emoji-id", "").strip()
+            if not EMOJI_ID_PATTERN.match(eid):
                 return
-            rendered_attrs = f' emoji-id="{emoji_id}"'
+            rendered_attrs = f' emoji-id="{eid}"'
         self._parts.append(f"<{canonical}{rendered_attrs}>")
         self._stack.append(canonical)
 
@@ -219,15 +196,14 @@ class _TelegramInlineSanitizer(HTMLParser):
 def sanitize_inline_html(raw: str) -> str:
     if not raw:
         return ""
-    sanitizer = _TelegramInlineSanitizer()
-    sanitizer.feed(raw)
-    sanitizer.close()
-    return sanitizer.get_html()
+    s = _TelegramInlineSanitizer()
+    s.feed(raw)
+    s.close()
+    return s.get_html()
 
 
 def _estimate_plain_text_len(rich_html: str) -> int:
-    text = re.sub(r"<br\s*/?>", "\n", rich_html)
-    return len(html.unescape(TAG_STRIP_PATTERN.sub("", text)))
+    return len(html.unescape(TAG_STRIP_PATTERN.sub("", re.sub(r"<br\s*/?>", "\n", rich_html))))
 
 
 def collect_media_ids(blocks: list[dict[str, Any]]) -> list[str]:
@@ -247,10 +223,7 @@ def collect_media_ids(blocks: list[dict[str, Any]]) -> list[str]:
     return list(dict.fromkeys(ids))
 
 
-def _resolve_media_src(
-    *, media_id: str, external_url: str, expected_kind: str,
-    media_lookup: dict[str, dict[str, Any]], media_refs: dict[str, MediaRef],
-) -> tuple[str, str]:
+def _resolve_media_src(*, media_id: str, external_url: str, expected_kind: str, media_lookup: dict[str, dict[str, Any]], media_refs: dict[str, MediaRef]) -> tuple[str, str]:
     if media_id:
         if not MEDIA_ID_PATTERN.match(media_id):
             raise ValidationError(f"Некорректный идентификатор медиа: {media_id}")
@@ -261,24 +234,21 @@ def _resolve_media_src(
         if expected_kind != "any" and kind != expected_kind:
             raise ValidationError(f"Ожидался тип медиа '{expected_kind}', получен '{kind}'")
         media_refs.setdefault(media_id, MediaRef(id=media_id, media_kind=kind))
-        scheme_kind = "video" if kind == "animation" else kind
-        return f"tg://{scheme_kind}?id={media_id}", kind
-
+        return f"tg://{'video' if kind == 'animation' else kind}?id={media_id}", kind
     if external_url:
         if not _is_safe_url(external_url, allow_media_only=True):
             raise ValidationError(f"Недопустимый URL медиа: {external_url}")
         return external_url.strip(), expected_kind
-
     raise ValidationError("Для медиаблока выберите файл из медиатеки или укажите HTTPS URL")
 
 
 def _render_single_media_tag(src: str, kind: str, *, spoiler: bool = False) -> str:
     safe_src = _escape_attr(src)
-    spoiler_attr = " tg-spoiler" if spoiler else ""
+    sp = " tg-spoiler" if spoiler else ""
     if kind == "photo":
-        return f'<img src="{safe_src}"{spoiler_attr}/>'
+        return f'<img src="{safe_src}"{sp}/>'
     if kind in {"video", "animation"}:
-        return f'<video src="{safe_src}"{spoiler_attr}></video>'
+        return f'<video src="{safe_src}"{sp}></video>'
     if kind == "audio":
         return f'<audio src="{safe_src}"></audio>'
     if kind == "document":
@@ -287,18 +257,16 @@ def _render_single_media_tag(src: str, kind: str, *, spoiler: bool = False) -> s
 
 
 def _render_caption(caption: str, credit: str) -> str:
-    clean_caption = sanitize_inline_html(caption.strip())
-    clean_credit = sanitize_inline_html(credit.strip())
-    if not clean_caption and not clean_credit:
-        return ""
-    credit_html = f"<cite>{clean_credit}</cite>" if clean_credit else ""
-    return f"<figcaption>{clean_caption}{credit_html}</figcaption>"
+    c, cr = sanitize_inline_html(caption.strip()), sanitize_inline_html(credit.strip())
+    return f"<figcaption>{c}{f'<cite>{cr}</cite>' if cr else ''}</figcaption>" if (c or cr) else ""
+
+
+def _render_button_row_html(align: str, button_tags: list[str]) -> str:
+    safe_align = align.lower() if align.lower() in ALLOWED_BUTTON_ALIGNS else "center"
+    return f'<tg-button-row align="{safe_align}">{"".join(button_tags)}</tg-button-row>'
 
 
 def _compile_button_row(block: dict[str, Any], target: str, warnings: list[str]) -> str:
-    align = str(block.get("align", "center")).lower()
-    if align not in ALLOWED_BUTTON_ALIGNS:
-        align = "center"
     buttons = block.get("buttons", [])
     if not isinstance(buttons, list) or not buttons:
         return ""
@@ -323,12 +291,15 @@ def _compile_button_row(block: dict[str, Any], target: str, warnings: list[str])
             if not _is_safe_url(url):
                 raise ValidationError(f"Некорректный URL в кнопке '{label}'")
             rendered.append(f'<tg-button type="url"{style_attr} url="{_escape_attr(url)}">{label}</tg-button>')
+        elif btype == "callback_data":
+            cb_data = _validate_callback_data(str(btn.get("value", "")), label)
+            rendered.append(f'<tg-button type="callback_data"{style_attr} data="{_escape_attr(cb_data)}">{label}</tg-button>')
         elif btype == "web_app":
             url = str(btn.get("value", "")).strip()
             if not url.startswith("https://"):
                 raise ValidationError(f"Кнопка Mini App '{label}' требует HTTPS URL")
             if target == "channel":
-                warnings.append(f"Кнопка Mini App «{btn.get('text', '')}» работает только в личных чатах — в канале Telegram её отклонит.")
+                warnings.append(f"Кнопка Mini App «{btn.get('text', '')}» работает только в личных чатах.")
             rendered.append(f'<tg-button type="web_app"{style_attr} url="{_escape_attr(url)}">{label}</tg-button>')
         elif btype == "copy_text":
             val = str(btn.get("value", "")).strip()
@@ -340,7 +311,59 @@ def _compile_button_row(block: dict[str, Any], target: str, warnings: list[str])
         elif btype == "disabled":
             rendered.append(f'<tg-button type="disabled"{style_attr}>{label}</tg-button>')
 
-    return f'<tg-button-row align="{align}">{"".join(rendered)}</tg-button-row>' if rendered else ""
+    return _render_button_row_html(str(block.get("align", "center")), rendered) if rendered else ""
+
+
+def _compile_interactive_widget(block: dict[str, Any], idx: int, article_id: str) -> tuple[str, int]:
+    """Компилирует интерактивный виджет (закладка, мини-квиз, CTA) строго в <tg-button-row> (для совместимости с iOS)."""
+    wkind = str(block.get("widget_kind", "bookmark")).strip()
+    if wkind not in WIDGET_KINDS:
+        raise ValidationError(f"Неизвестный виджет: {wkind}")
+
+    wid = str(block.get("widget_id", "")).strip() or f"w{idx}"
+    if not WIDGET_ID_PATTERN.match(wid):
+        raise ValidationError(f"Некорректный widget_id: {wid}")
+
+    aid = article_id if article_id else "draft"
+    align = str(block.get("align", "center"))
+    style = str(block.get("style", "primary")).strip()
+    style_attr = f' style="{style}"' if style in ALLOWED_BUTTON_STYLES and style != "default" else ""
+
+    if wkind == "bookmark":
+        label = _escape_text(str(block.get("label", "Сохранить в закладки")).strip() or "Сохранить в закладки")
+        cb = _validate_callback_data(f"bm:{aid}:{wid}", label)
+        return _render_button_row_html(align, [f'<tg-button type="callback_data"{style_attr} data="{_escape_attr(cb)}">{label}</tg-button>']), 1
+
+    if wkind == "cta":
+        label = _escape_text(str(block.get("label", "Получить")).strip() or "Получить")
+        cb = _validate_callback_data(f"ct:{aid}:{wid}", label)
+        return _render_button_row_html(align, [f'<tg-button type="callback_data"{style_attr} data="{_escape_attr(cb)}">{label}</tg-button>']), 1
+
+    # quiz
+    options = block.get("options", [])
+    if not isinstance(options, list) or not options:
+        raise ValidationError("Мини-квиз должен содержать хотя бы 1 вариант ответа")
+    if len(options) > MAX_QUIZ_OPTIONS:
+        raise ValidationError(f"В мини-квизе допускается не более {MAX_QUIZ_OPTIONS} вариантов")
+
+    parts: list[str] = []
+    added = 0
+    question = sanitize_inline_html(str(block.get("question", "")).strip())
+    if question:
+        parts.append(f"<p><b>{question}</b></p>")
+        added += 1
+
+    btn_tags: list[str] = []
+    for o_idx, opt in enumerate(options):
+        opt_label = _escape_text(str(opt.get("text", "") if isinstance(opt, dict) else opt).strip())
+        if not opt_label:
+            raise ValidationError(f"Вариант #{o_idx + 1} в квизе не может быть пустым")
+        cb = _validate_callback_data(f"qz:{aid}:{wid}:{o_idx}", opt_label)
+        btn_tags.append(f'<tg-button type="callback_data"{style_attr} data="{_escape_attr(cb)}">{opt_label}</tg-button>')
+
+    parts.append(_render_button_row_html(align, btn_tags))
+    added += 1
+    return "\n".join(parts), added
 
 
 def _compile_table(block: dict[str, Any]) -> tuple[str, int]:
@@ -349,11 +372,11 @@ def _compile_table(block: dict[str, Any]) -> tuple[str, int]:
         return "", 0
     if len(rows) > MAX_TABLE_ROWS:
         raise ValidationError(f"В таблице допускается не более {MAX_TABLE_ROWS} строк")
-    attrs = [name for name, default in (("bordered", True), ("striped", True), ("compact", False)) if block.get(name, default)]
+    attrs = [n for n, d in (("bordered", True), ("striped", True), ("compact", False)) if block.get(n, d)]
     parts = [f"<table{(' ' + ' '.join(attrs)) if attrs else ''}>"]
-    caption = sanitize_inline_html(str(block.get("caption", "")).strip())
-    if caption:
-        parts.append(f"<caption>{caption}</caption>")
+    cap = sanitize_inline_html(str(block.get("caption", "")).strip())
+    if cap:
+        parts.append(f"<caption>{cap}</caption>")
     has_header = bool(block.get("has_header", True))
     for r_idx, row in enumerate(rows):
         if not isinstance(row, list):
@@ -372,8 +395,9 @@ def compile_article_to_rich_html(
     *,
     target: str = "private",
     variables: dict[str, str] | None = None,
+    article_id: str = "",
 ) -> CompiledArticle:
-    """Компилирует массив блоков статьи в валидный Telegram Rich HTML с подстановкой переменных."""
+    """Компилирует массив блоков статьи в Telegram Rich HTML с виджетами, переменными и GIF."""
     if not isinstance(blocks, list) or not blocks:
         raise ValidationError("Статья должна содержать хотя бы один блок")
 
@@ -422,8 +446,7 @@ def compile_article_to_rich_html(
                 html_parts.append(f"<aside>{text}{f'<cite>{credit}</cite>' if credit else ''}</aside>")
                 block_count += 1
         elif btype == "details":
-            summary = sanitize_inline_html(str(block.get("summary", "")).strip())
-            body = sanitize_inline_html(str(block.get("text", "")).strip())
+            summary, body = sanitize_inline_html(str(block.get("summary", "")).strip()), sanitize_inline_html(str(block.get("text", "")).strip())
             if summary and body:
                 html_parts.append(f"<details{' open' if block.get('is_open') else ''}><summary>{summary}</summary><p>{body}</p></details>")
                 block_count += 2
@@ -477,11 +500,8 @@ def compile_article_to_rich_html(
                 block_count += added
         elif btype in SINGLE_MEDIA_TYPES:
             src, kind = _resolve_media_src(
-                media_id=str(block.get("media_id", "")).strip(),
-                external_url=str(block.get("url", "")).strip(),
-                expected_kind=btype,
-                media_lookup=media_lookup,
-                media_refs=media_refs,
+                media_id=str(block.get("media_id", "")).strip(), external_url=str(block.get("url", "")).strip(),
+                expected_kind=btype, media_lookup=media_lookup, media_refs=media_refs,
             )
             spoiler = bool(block.get("spoiler", False)) and kind in {"photo", "video", "animation"}
             m_tag = _render_single_media_tag(src, kind, spoiler=spoiler)
@@ -500,11 +520,8 @@ def compile_article_to_rich_html(
                 if btype == "slideshow" and ik not in SLIDESHOW_ALLOWED_TYPES:
                     raise ValidationError("Слайд-шоу поддерживает только фото, видео и GIF-анимации")
                 src, rk = _resolve_media_src(
-                    media_id=str(item.get("media_id", "")).strip(),
-                    external_url=str(item.get("url", "")).strip(),
-                    expected_kind=ik,
-                    media_lookup=media_lookup,
-                    media_refs=media_refs,
+                    media_id=str(item.get("media_id", "")).strip(), external_url=str(item.get("url", "")).strip(),
+                    expected_kind=ik, media_lookup=media_lookup, media_refs=media_refs,
                 )
                 if btype == "slideshow" and rk not in SLIDESHOW_ALLOWED_TYPES:
                     raise ValidationError("Слайд-шоу поддерживает только фото, видео и GIF-анимации")
@@ -528,6 +545,11 @@ def compile_article_to_rich_html(
             if row_html:
                 html_parts.append(row_html)
                 block_count += 1
+        elif btype == "widget":
+            w_html, added = _compile_interactive_widget(block, idx, article_id)
+            if w_html:
+                html_parts.append(w_html)
+                block_count += added
         elif btype == "divider":
             html_parts.append("<hr/>")
             block_count += 1

@@ -1,4 +1,4 @@
-"""Централизованная конфигурация Articler (Hardening + GIF/animation + Bot API 10.5)."""
+"""Централизованная конфигурация Articler (Этап 3: интерактивные виджеты, callback_data и аналитика)."""
 
 from functools import lru_cache
 from pathlib import Path
@@ -22,6 +22,12 @@ MAX_TABLE_ROWS: Final[int] = 50
 MAX_TABLE_COLS: Final[int] = 20
 MAX_IMPORT_RAW_CHARS: Final[int] = 200_000
 
+# Лимиты интерактивных callback-кнопок и виджетов
+CALLBACK_DATA_MAX_BYTES: Final[int] = 64
+ANSWER_CALLBACK_MAX_CHARS: Final[int] = 200
+MAX_QUIZ_OPTIONS: Final[int] = 4
+WIDGET_KINDS: Final[frozenset[str]] = frozenset({"bookmark", "quiz", "cta"})
+
 # Эмодзи, корзина, версии, отложенный постинг, шаблоны/сниппеты
 MAX_EMOJI_PACKS_PER_USER: Final[int] = 20
 MAX_EMOJI_ITEMS_PER_PACK: Final[int] = 200
@@ -36,7 +42,6 @@ SCHEDULER_LOCK_TIMEOUT_SECONDS: Final[int] = 300
 SCHEDULER_MAX_ATTEMPTS: Final[int] = 3
 TRASH_PURGE_INTERVAL_SECONDS: Final[int] = 3_600
 
-# Массовые операции и защита от 429 Too Many Requests
 TELEGRAM_RETRY_MAX_ATTEMPTS: Final[int] = 3
 UPDATE_ALL_SYNC_THRESHOLD: Final[int] = 5
 UPDATE_ALL_THROTTLE_SECONDS: Final[float] = 0.6
@@ -46,7 +51,7 @@ ALLOWED_EXTERNAL_MEDIA_SCHEMES: Final[frozenset[str]] = frozenset({"https", "htt
 ALLOWED_BUTTON_STYLES: Final[frozenset[str]] = frozenset({"default", "primary", "success", "danger", "link"})
 ALLOWED_BUTTON_ALIGNS: Final[frozenset[str]] = frozenset({"left", "center", "right"})
 ALLOWED_BUTTON_TYPES: Final[frozenset[str]] = frozenset(
-    {"url", "copy_text", "switch_inline_query", "switch_inline_query_current_chat", "web_app", "disabled"}
+    {"url", "callback_data", "copy_text", "switch_inline_query", "switch_inline_query_current_chat", "web_app", "disabled"}
 )
 ALLOWED_LIST_TYPES: Final[frozenset[str]] = frozenset({"1", "a", "A", "i", "I"})
 ALLOWED_CODE_LANGUAGES: Final[frozenset[str]] = frozenset(
@@ -118,7 +123,6 @@ class Settings(BaseSettings):
     supabase_url: str = Field(default="")
     supabase_secret_key: str = Field(default="")
     supabase_storage_bucket: str = Field(default="article-media")
-    # Если True — приложение не запустится без настроенного Supabase Storage
     require_supabase_storage: bool = Field(default=False)
 
     media_storage_dir: str = Field(default="data/media")
