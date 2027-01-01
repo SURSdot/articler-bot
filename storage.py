@@ -1,5 +1,7 @@
-"""Хранилище загруженных медиафайлов: Supabase Storage (основной) и локальный диск (fallback)."""
+"""Хранилище загруженных медиафайлов: Supabase Storage с защитой от тихого fallback на HF Spaces."""
 
+import logging
+import os
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import quote
@@ -8,6 +10,8 @@ import aiohttp
 
 from config import DEFAULT_STORAGE_USER_AGENT, Settings
 from exceptions import AppError, NotFoundError
+
+logger = logging.getLogger(__name__)
 
 
 class MediaStorage(Protocol):
@@ -21,7 +25,7 @@ class MediaStorage(Protocol):
 
 
 class SupabaseMediaStorage:
-    """Клиент Supabase Storage REST API с поддержкой новых sb_secret_ и legacy service_role ключей."""
+    """Клиент Supabase Storage REST API с поддержкой sb_secret_* и legacy service_role ключей."""
 
     def __init__(self, settings: Settings) -> None:
         self._base_url = settings.supabase_url.rstrip("/")
@@ -31,7 +35,6 @@ class SupabaseMediaStorage:
         self._session: aiohttp.ClientSession | None = None
 
     def _auth_headers(self) -> dict[str, str]:
-        # Новые ключи sb_secret_* не являются JWT и передаются только в apikey
         headers = {
             "apikey": self._secret_key,
             "User-Agent": DEFAULT_STORAGE_USER_AGENT,
@@ -47,9 +50,7 @@ class SupabaseMediaStorage:
 
     async def startup(self) -> None:
         if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=self._timeout),
-            )
+            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=self._timeout))
 
     async def shutdown(self) -> None:
         if self._session is not None and not self._session.closed:
@@ -63,11 +64,7 @@ class SupabaseMediaStorage:
         return self._session
 
     async def upload(self, storage_key: str, content: bytes, mime_type: str) -> None:
-        headers = {
-            **self._auth_headers(),
-            "Content-Type": mime_type,
-            "x-upsert": "true",
-        }
+        headers = {**self._auth_headers(), "Content-Type": mime_type, "x-upsert": "true"}
         async with self.session.post(self._object_url(storage_key), data=content, headers=headers) as resp:
             if resp.status >= 400:
                 detail = await resp.text()
@@ -131,12 +128,38 @@ class LocalMediaStorage:
         return path.read_bytes()
 
     async def delete(self, storage_key: str) -> None:
-        path = self._safe_path(storage_key)
-        path.unlink(missing_ok=True)
+        self._safe_path(storage_key).unlink(missing_ok=True)
 
 
 def create_media_storage(settings: Settings) -> MediaStorage:
-    """Выбирает реализацию хранилища на основе конфигурации."""
+    """Выбирает реализацию хранилища и явно предупреждает о риске эфемерного диска на HF Spaces."""
     if settings.use_supabase_storage:
+        logger.info("Хранилище медиа: Supabase Storage (bucket=%s)", settings.supabase_storage_bucket)
         return SupabaseMediaStorage(settings)
-    return LocalMediaStorage(settings.resolved_media_dir)
+
+    missing = [
+        name
+        for name, val in (
+            ("SUPABASE_URL", settings.supabase_url),
+            ("SUPABASE_SECRET_KEY", settings.supabase_secret_key),
+            ("SUPABASE_STORAGE_BUCKET", settings.supabase_storage_bucket),
+        )
+        if not val
+    ]
+    if settings.require_supabase_storage:
+        raise RuntimeError(
+            f"REQUIRE_SUPABASE_STORAGE=true, но не заданы переменные: {', '.join(missing)}"
+        )
+
+    media_dir = settings.resolved_media_dir
+    if os.getenv("SPACE_ID"):
+        logger.warning(
+            "ВНИМАНИЕ: запуск на Hugging Face Spaces без Supabase Storage (не заданы: %s). "
+            "Используется эфемерный диск %s — файлы пропадут при перезапуске контейнера!",
+            ", ".join(missing),
+            media_dir,
+        )
+    else:
+        logger.info("Хранилище медиа: локальный диск (%s)", media_dir)
+
+    return LocalMediaStorage(media_dir)

@@ -1,4 +1,4 @@
-"""Централизованная конфигурация Articler (Этап 2: fold line, шаблоны и сниппеты)."""
+"""Централизованная конфигурация Articler (Hardening + GIF/animation + Bot API 10.5)."""
 
 from functools import lru_cache
 from pathlib import Path
@@ -36,6 +36,11 @@ SCHEDULER_LOCK_TIMEOUT_SECONDS: Final[int] = 300
 SCHEDULER_MAX_ATTEMPTS: Final[int] = 3
 TRASH_PURGE_INTERVAL_SECONDS: Final[int] = 3_600
 
+# Массовые операции и защита от 429 Too Many Requests
+TELEGRAM_RETRY_MAX_ATTEMPTS: Final[int] = 3
+UPDATE_ALL_SYNC_THRESHOLD: Final[int] = 5
+UPDATE_ALL_THROTTLE_SECONDS: Final[float] = 0.6
+
 ALLOWED_URL_SCHEMES: Final[frozenset[str]] = frozenset({"https", "http", "mailto", "tel", "tg"})
 ALLOWED_EXTERNAL_MEDIA_SCHEMES: Final[frozenset[str]] = frozenset({"https", "http"})
 ALLOWED_BUTTON_STYLES: Final[frozenset[str]] = frozenset({"default", "primary", "success", "danger", "link"})
@@ -56,6 +61,7 @@ ALLOWED_UPLOAD_MIME_TYPES: Final[dict[str, str]] = {
     "image/jpeg": "photo",
     "image/png": "photo",
     "image/webp": "photo",
+    "image/gif": "animation",
     "video/mp4": "video",
     "video/webm": "video",
     "audio/mpeg": "audio",
@@ -71,6 +77,7 @@ MIME_EXTENSION_MAP: Final[dict[str, str]] = {
     "image/jpeg": ".jpg",
     "image/png": ".png",
     "image/webp": ".webp",
+    "image/gif": ".gif",
     "video/mp4": ".mp4",
     "video/webm": ".webm",
     "audio/mpeg": ".mp3",
@@ -111,6 +118,8 @@ class Settings(BaseSettings):
     supabase_url: str = Field(default="")
     supabase_secret_key: str = Field(default="")
     supabase_storage_bucket: str = Field(default="article-media")
+    # Если True — приложение не запустится без настроенного Supabase Storage
+    require_supabase_storage: bool = Field(default=False)
 
     media_storage_dir: str = Field(default="data/media")
 
@@ -187,9 +196,7 @@ class Settings(BaseSettings):
     @property
     def resolved_keepalive_url(self) -> str:
         explicit = self.render_keepalive_url.strip().rstrip("/")
-        if explicit:
-            return explicit
-        return f"{self.webapp_url}{DEFAULT_PROXY_HEALTH_PATH}"
+        return explicit if explicit else f"{self.webapp_url}{DEFAULT_PROXY_HEALTH_PATH}"
 
     @property
     def use_supabase_storage(self) -> bool:
@@ -208,12 +215,7 @@ class Settings(BaseSettings):
     def allowed_user_id_set(self) -> frozenset[int]:
         if not self.allowed_user_ids.strip():
             return frozenset()
-        result: set[int] = set()
-        for part in self.allowed_user_ids.split(","):
-            token = part.strip()
-            if token:
-                result.add(int(token))
-        return frozenset(result)
+        return frozenset(int(p.strip()) for p in self.allowed_user_ids.split(",") if p.strip())
 
     @property
     def allowed_origin_list(self) -> list[str]:

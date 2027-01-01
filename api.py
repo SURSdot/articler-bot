@@ -1,5 +1,6 @@
-"""FastAPI REST API: статьи, корзина, версии, публикации, расписание, шаблоны/сниппеты, медиа, эмодзи и импорт."""
+"""FastAPI REST API (Hardening: фоновый update_all с retry_after, автоснимки, GIF/animation)."""
 
+import asyncio
 import hmac
 import logging
 import mimetypes
@@ -31,6 +32,7 @@ from config import (
     RICH_MESSAGE_MAX_CHARS,
     RICH_MESSAGE_MAX_MEDIA,
     TRASH_RETENTION_DAYS,
+    UPDATE_ALL_SYNC_THRESHOLD,
     WEBAPP_DIR,
     Settings,
 )
@@ -47,6 +49,8 @@ mimetypes.add_type("font/woff2", ".woff2")
 
 logger = logging.getLogger(__name__)
 SAFE_FILENAME_PATTERN = re.compile(r"[^A-Za-z0-9._-]+")
+# Храним ссылки на фоновые задачи, чтобы сборщик мусора не уничтожил их до завершения
+_BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 
 
 class ArticleSettingsPayload(BaseModel):
@@ -130,8 +134,7 @@ class CompilePayload(BaseModel):
 
 
 def _safe_disposition_name(raw_name: str) -> str:
-    cleaned = SAFE_FILENAME_PATTERN.sub("_", raw_name).strip("._")
-    return cleaned[:80] or "file"
+    return SAFE_FILENAME_PATTERN.sub("_", raw_name).strip("._")[:80] or "file"
 
 
 def create_api_app(
@@ -145,18 +148,13 @@ def create_api_app(
     emoji_service: EmojiService,
     lifespan: Any = None,
 ) -> FastAPI:
-    """Собирает FastAPI-приложение с API и статикой Mini App на одном origin."""
-    app = FastAPI(title="Articler API", version="2.1.0", lifespan=lifespan)
+    app = FastAPI(title="Articler API", version="2.2.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def proxy_auth_middleware(request: Request, call_next: Any) -> Any:
         if settings.proxy_shared_secret and request.method != "OPTIONS" and request.url.path != PUBLIC_HEALTH_PATH:
-            presented = request.headers.get(HEADER_PROXY_SECRET, "")
-            if not hmac.compare_digest(presented, settings.proxy_shared_secret):
-                return JSONResponse(
-                    status_code=403,
-                    content={"ok": False, "error": "proxy_secret_required", "message": "Прямой доступ запрещён: используйте Render-прокси"},
-                )
+            if not hmac.compare_digest(request.headers.get(HEADER_PROXY_SECRET, ""), settings.proxy_shared_secret):
+                return JSONResponse(status_code=403, content={"ok": False, "error": "proxy_secret_required", "message": "Прямой доступ запрещён: используйте Render-прокси"})
         return await call_next(request)
 
     @app.middleware("http")
@@ -182,10 +180,7 @@ def create_api_app(
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
-        return JSONResponse(
-            status_code=422,
-            content={"ok": False, "error": "request_validation_error", "message": "Некорректные данные запроса", "details": exc.errors()},
-        )
+        return JSONResponse(status_code=422, content={"ok": False, "error": "request_validation_error", "message": "Некорректные данные запроса", "details": exc.errors()})
 
     @app.exception_handler(Exception)
     async def handle_unexpected_error(_: Request, exc: Exception) -> JSONResponse:
@@ -193,9 +188,7 @@ def create_api_app(
         return JSONResponse(status_code=500, content={"ok": False, "error": "internal_error", "message": "Внутренняя ошибка сервера"})
 
     async def current_user(init_data: str = Header(default="", alias=HEADER_INIT_DATA)) -> TelegramUser:
-        return validate_init_data(
-            init_data, settings.bot_token, ttl_seconds=settings.init_data_ttl_seconds, allowed_user_ids=settings.allowed_user_id_set
-        ).user
+        return validate_init_data(init_data, settings.bot_token, ttl_seconds=settings.init_data_ttl_seconds, allowed_user_ids=settings.allowed_user_id_set).user
 
     def _serialize_media_item(item: dict[str, Any], user_id: int) -> dict[str, Any]:
         preview_url = None
@@ -222,13 +215,10 @@ def create_api_app(
                 items.append({
                     "custom_emoji_id": eid, "emoji": item["emoji"],
                     "is_animated": item["is_animated"], "is_video": item["is_video"],
-                    "needs_repainting": bool(item.get("needs_repainting", False)),
-                    "thumb_url": thumb_url,
+                    "needs_repainting": bool(item.get("needs_repainting", False)), "thumb_url": thumb_url,
                 })
             result.append({"short_name": pack["short_name"], "title": pack["title"], "created_at": pack["created_at"], "items": items})
         return result
-
-    # --- Системные эндпоинты ---
 
     @app.get(PUBLIC_HEALTH_PATH)
     async def health() -> dict[str, Any]:
@@ -240,17 +230,14 @@ def create_api_app(
             "ok": True,
             "user": {"id": user.id, "first_name": user.first_name, "last_name": user.last_name, "username": user.username},
             "limits": {
-                "max_chars": RICH_MESSAGE_MAX_CHARS,
-                "fold_chars": RICH_MESSAGE_FOLD_CHARS,
-                "max_blocks": RICH_MESSAGE_MAX_BLOCKS,
-                "max_media": RICH_MESSAGE_MAX_MEDIA,
-                "max_upload_size_mb": settings.max_upload_size_mb,
-                "max_import_chars": MAX_IMPORT_RAW_CHARS,
+                "max_chars": RICH_MESSAGE_MAX_CHARS, "fold_chars": RICH_MESSAGE_FOLD_CHARS,
+                "max_blocks": RICH_MESSAGE_MAX_BLOCKS, "max_media": RICH_MESSAGE_MAX_MEDIA,
+                "max_upload_size_mb": settings.max_upload_size_mb, "max_import_chars": MAX_IMPORT_RAW_CHARS,
                 "trash_retention_days": TRASH_RETENTION_DAYS,
             },
         }
 
-    # --- Статьи, поиск, фильтры, корзина ---
+    # --- Статьи ---
 
     @app.get("/api/articles")
     async def list_articles(
@@ -266,26 +253,18 @@ def create_api_app(
     @app.post("/api/articles")
     async def create_article(payload: ArticleCreatePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         blocks = payload.blocks or [{"type": "heading", "level": 1, "text": payload.title, "anchor": ""}]
-        article = await db.create_article(user.id, payload.title.strip(), blocks, payload.settings.model_dump())
-        return {"ok": True, "article": article}
+        return {"ok": True, "article": await db.create_article(user.id, payload.title.strip(), blocks, payload.settings.model_dump())}
 
     @app.post("/api/articles/import")
     async def import_new_article(payload: ArticleImportNewPayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         result = parse_markup_to_blocks(payload.text, fmt=payload.format)
-        article = await db.create_article(
-            user.id, payload.title.strip() or result.suggested_title, result.blocks, {"is_rtl": False, "skip_entity_detection": False}
-        )
+        article = await db.create_article(user.id, payload.title.strip() or result.suggested_title, result.blocks, {"is_rtl": False, "skip_entity_detection": False})
         return {"ok": True, "article": article, "detected_format": result.detected_format, "imported_count": len(result.blocks), "warnings": result.warnings}
 
     @app.post("/api/articles/from-snippet/{snippet_id}")
-    async def create_article_from_snippet(
-        snippet_id: str, payload: CreateFromSnippetPayload, user: TelegramUser = Depends(current_user)
-    ) -> dict[str, Any]:
+    async def create_article_from_snippet(snippet_id: str, payload: CreateFromSnippetPayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         snippet = await db.get_snippet(snippet_id, user.id)
-        article = await db.create_article(
-            user.id, payload.title.strip() or snippet["title"], snippet["blocks"], {"is_rtl": False, "skip_entity_detection": False}
-        )
-        return {"ok": True, "article": article}
+        return {"ok": True, "article": await db.create_article(user.id, payload.title.strip() or snippet["title"], snippet["blocks"], {"is_rtl": False, "skip_entity_detection": False})}
 
     @app.get("/api/articles/{article_id}")
     async def get_article(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
@@ -293,8 +272,7 @@ def create_api_app(
 
     @app.put("/api/articles/{article_id}")
     async def update_article(article_id: str, payload: ArticleUpdatePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
-        article = await db.update_article(article_id, user.id, payload.title.strip(), payload.blocks, payload.settings.model_dump())
-        return {"ok": True, "article": article}
+        return {"ok": True, "article": await db.update_article(article_id, user.id, payload.title.strip(), payload.blocks, payload.settings.model_dump())}
 
     @app.post("/api/articles/{article_id}/import")
     async def import_into_article(article_id: str, payload: ArticleImportIntoPayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
@@ -324,36 +302,22 @@ def create_api_app(
     async def duplicate_article(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         return {"ok": True, "article": await db.duplicate_article(article_id, user.id)}
 
-    # --- Шаблоны и переиспользуемые сниппеты ---
+    # --- Шаблоны и сниппеты ---
 
     @app.get("/api/snippets")
-    async def list_snippets(
-        kind: str | None = Query(default=None, pattern="^(template|snippet)$"),
-        user: TelegramUser = Depends(current_user),
-    ) -> dict[str, Any]:
+    async def list_snippets(kind: str | None = Query(default=None, pattern="^(template|snippet)$"), user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         return {"ok": True, "items": await db.list_snippets(user.id, kind=kind)}
 
     @app.post("/api/snippets")
     async def create_snippet(payload: SnippetCreatePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
-        item = await db.create_snippet(
-            user_id=user.id, kind=payload.kind, title=payload.title.strip(),
-            description=payload.description.strip(), blocks=payload.blocks,
-        )
-        return {"ok": True, "item": item}
+        return {"ok": True, "item": await db.create_snippet(user_id=user.id, kind=payload.kind, title=payload.title.strip(), description=payload.description.strip(), blocks=payload.blocks)}
 
     @app.put("/api/snippets/{snippet_id}")
-    async def update_snippet(
-        snippet_id: str, payload: SnippetUpdatePayload, user: TelegramUser = Depends(current_user)
-    ) -> dict[str, Any]:
-        updated = await db.update_snippet(
-            snippet_id=snippet_id, user_id=user.id, title=payload.title.strip(),
-            description=payload.description.strip(), blocks=payload.blocks,
-        )
+    async def update_snippet(snippet_id: str, payload: SnippetUpdatePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
+        updated = await db.update_snippet(snippet_id=snippet_id, user_id=user.id, title=payload.title.strip(), description=payload.description.strip(), blocks=payload.blocks)
         propagated_count = 0
         if payload.propagate and updated["kind"] == "snippet":
-            propagated_count = await db.propagate_snippet_to_articles(
-                snippet_id=snippet_id, user_id=user.id, new_blocks=updated["blocks"]
-            )
+            propagated_count = await db.propagate_snippet_to_articles(snippet_id=snippet_id, user_id=user.id, new_blocks=updated["blocks"])
         return {"ok": True, "item": updated, "propagated_count": propagated_count}
 
     @app.delete("/api/snippets/{snippet_id}")
@@ -371,35 +335,22 @@ def create_api_app(
     @app.post("/api/articles/{article_id}/revisions")
     async def create_revision(article_id: str, payload: RevisionCreatePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         article = await db.get_article(article_id, user.id)
-        rev = await db.create_revision(
-            article_id=article_id, user_id=user.id, title=article["title"],
-            blocks=article.get("blocks", []), settings=article.get("settings", {}),
-            reason=payload.reason.strip() or "manual",
-        )
+        rev = await db.create_revision(article_id=article_id, user_id=user.id, title=article["title"], blocks=article.get("blocks", []), settings=article.get("settings", {}), reason=payload.reason.strip() or "manual")
         return {"ok": True, "revision": rev}
 
     @app.post("/api/articles/{article_id}/revisions/{revision_id}/restore")
     async def restore_revision(article_id: str, revision_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         current = await db.get_article(article_id, user.id)
         rev = await db.get_revision(revision_id, article_id, user.id)
-        await db.create_revision(
-            article_id=article_id, user_id=user.id, title=current["title"],
-            blocks=current.get("blocks", []), settings=current.get("settings", {}), reason="before_restore",
-        )
-        updated = await db.update_article(article_id, user.id, rev["title"], rev["blocks"], rev["settings"])
-        return {"ok": True, "article": updated}
+        await db.create_revision(article_id=article_id, user_id=user.id, title=current["title"], blocks=current.get("blocks", []), settings=current.get("settings", {}), reason="before_restore")
+        return {"ok": True, "article": await db.update_article(article_id, user.id, rev["title"], rev["blocks"], rev["settings"])}
 
-    # --- Компиляция, превью, мульти-публикации ---
+    # --- Компиляция, превью, публикации ---
 
     @app.post("/api/articles/{article_id}/compile")
     async def compile_article(article_id: str, payload: CompilePayload, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
-        article = await db.get_article(article_id, user.id)
-        compiled, _ = await publisher.compile_for_user(user.id, article, target=payload.target)
-        return {
-            "ok": True, "html": compiled.html, "plain_text_len": compiled.plain_text_len,
-            "block_count": compiled.block_count, "media_count": len(compiled.media_refs),
-            "warnings": compiled.warnings,
-        }
+        compiled, _ = await publisher.compile_for_user(user.id, await db.get_article(article_id, user.id), target=payload.target)
+        return {"ok": True, "html": compiled.html, "plain_text_len": compiled.plain_text_len, "block_count": compiled.block_count, "media_count": len(compiled.media_refs), "warnings": compiled.warnings}
 
     @app.post("/api/articles/{article_id}/preview")
     async def preview_article(article_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
@@ -412,12 +363,7 @@ def create_api_app(
         if payload.mode == "new":
             if not payload.channel_id:
                 raise ValidationError("Выберите канал для публикации")
-            res = await publisher.publish_to_channel(
-                user.id, article, payload.channel_id,
-                disable_notification=payload.disable_notification,
-                protect_content=payload.protect_content,
-                delivery_mode=payload.delivery_mode,
-            )
+            res = await publisher.publish_to_channel(user.id, article, payload.channel_id, disable_notification=payload.disable_notification, protect_content=payload.protect_content, delivery_mode=payload.delivery_mode)
             return {"ok": True, "status": res["status"], "message_id": res["message_id"], "article": await db.get_article(article_id, user.id, include_relations=True)}
 
         if payload.mode == "update":
@@ -434,15 +380,15 @@ def create_api_app(
         editable = [p for p in article.get("publications", []) if p["status"] == "active" and p["delivery_mode"] == "direct"]
         if not editable:
             raise ValidationError("Нет активных редактируемых публикаций")
-        outcomes = {"updated": 0, "unchanged": 0, "failed": 0}
-        errors: list[str] = []
-        for idx, pub in enumerate(editable):
-            try:
-                r = await publisher.update_publication(user.id, article, pub, save_revision=(idx == 0))
-                outcomes[r["status"]] = outcomes.get(r["status"], 0) + 1
-            except AppError as exc:
-                outcomes["failed"] += 1
-                errors.append(f"{pub.get('channel_title') or pub['channel_id']}: {exc.message}")
+
+        # Если публикаций много — уводим обновление в фон, чтобы не упереться в таймаут прокси или 429
+        if len(editable) > UPDATE_ALL_SYNC_THRESHOLD:
+            task = asyncio.create_task(publisher.update_many_publications(user.id, article, editable, send_report=True))
+            _BACKGROUND_TASKS.add(task)
+            task.add_done_callback(_BACKGROUND_TASKS.discard)
+            return {"ok": True, "status": "queued", "queued_count": len(editable), "article": article}
+
+        outcomes, errors = await publisher.update_many_publications(user.id, article, editable, send_report=False)
         return {"ok": True, "status": "updated_all", "summary": outcomes, "errors": errors, "article": await db.get_article(article_id, user.id, include_relations=True)}
 
     @app.delete("/api/publications/{publication_id}")
@@ -465,11 +411,7 @@ def create_api_app(
             raise ValidationError("Выберите время публикации в будущем")
         channel_title, _ = await publisher.verify_channel_access(user.id, payload.channel_id)
         await publisher.compile_for_user(user.id, article, target=("private" if payload.delivery_mode == "forward" else "channel"))
-        scheduled = await db.create_scheduled_post(
-            article_id=article_id, user_id=user.id, channel_id=payload.channel_id, channel_title=channel_title,
-            scheduled_for=scheduled_utc, disable_notification=payload.disable_notification,
-            protect_content=payload.protect_content, delivery_mode=payload.delivery_mode,
-        )
+        scheduled = await db.create_scheduled_post(article_id=article_id, user_id=user.id, channel_id=payload.channel_id, channel_title=channel_title, scheduled_for=scheduled_utc, disable_notification=payload.disable_notification, protect_content=payload.protect_content, delivery_mode=payload.delivery_mode)
         return {"ok": True, "scheduled": scheduled, "article": await db.get_article(article_id, user.id, include_relations=True)}
 
     @app.delete("/api/scheduled/{schedule_id}")
@@ -498,11 +440,7 @@ def create_api_app(
     # --- Медиатека ---
 
     @app.get("/api/media")
-    async def list_media(
-        limit: int = Query(default=settings.default_page_size, ge=1, le=settings.max_page_size),
-        offset: int = Query(default=0, ge=0),
-        user: TelegramUser = Depends(current_user),
-    ) -> dict[str, Any]:
+    async def list_media(limit: int = Query(default=settings.default_page_size, ge=1, le=settings.max_page_size), offset: int = Query(default=0, ge=0), user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
         items, total = await db.list_media(user.id, limit=limit, offset=offset)
         return {"ok": True, "items": [_serialize_media_item(i, user.id) for i in items], "total": total}
 
@@ -521,10 +459,7 @@ def create_api_app(
         storage_key = f"{user.id}/{uuid.uuid4().hex}{ext}"
         await storage.upload(storage_key, content, mime_type)
         try:
-            asset = await db.create_media(
-                user_id=user.id, media_kind=media_kind, title=(title.strip() or file.filename or f"{media_kind}{ext}")[:100],
-                mime_type=mime_type, storage_key=storage_key, file_size=len(content),
-            )
+            asset = await db.create_media(user_id=user.id, media_kind=media_kind, title=(title.strip() or file.filename or f"{media_kind}{ext}")[:100], mime_type=mime_type, storage_key=storage_key, file_size=len(content))
         except Exception:
             await storage.delete(storage_key)
             raise
@@ -537,10 +472,7 @@ def create_api_app(
         if not asset.get("storage_key"):
             raise HTTPException(status_code=404, detail="У медиафайла нет загруженной копии")
         content = await storage.download(str(asset["storage_key"]))
-        return Response(
-            content=content, media_type=asset["mime_type"],
-            headers={"Content-Disposition": f'inline; filename="{_safe_disposition_name(asset["title"])}"', "Cache-Control": f"private, max-age={settings.media_token_ttl_seconds}"},
-        )
+        return Response(content=content, media_type=asset["mime_type"], headers={"Content-Disposition": f'inline; filename="{_safe_disposition_name(asset["title"])}"', "Cache-Control": f"private, max-age={settings.media_token_ttl_seconds}"})
 
     @app.delete("/api/media/{media_id}")
     async def delete_media(media_id: str, user: TelegramUser = Depends(current_user)) -> dict[str, Any]:
@@ -571,15 +503,12 @@ def create_api_app(
         content, mime_type = await emoji_service.get_thumbnail(custom_emoji_id)
         return Response(content=content, media_type=mime_type, headers={"Cache-Control": f"private, max-age={EMOJI_THUMB_CACHE_TTL_SECONDS}"})
 
-    # --- Webhook ---
-
     if settings.bot_mode == "webhook":
         @app.post(settings.webhook_path)
         async def telegram_webhook(request: Request, secret_header: str = Header(default="", alias=HEADER_WEBHOOK_SECRET)) -> dict[str, bool]:
             if not settings.webhook_secret or not hmac.compare_digest(secret_header, settings.webhook_secret):
                 raise AuthenticationError("Неверный секрет webhook")
-            update = Update.model_validate(await request.json(), context={"bot": bot})
-            await dp.feed_update(bot, update)
+            await dp.feed_update(bot, Update.model_validate(await request.json(), context={"bot": bot}))
             return {"ok": True}
 
     if WEBAPP_DIR.is_dir():

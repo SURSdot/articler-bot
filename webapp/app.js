@@ -1,4 +1,4 @@
-/** Главный контроллер Articler (Mobile-Friendly v16 + Этап 2 + фундамент). */
+/** Главный контроллер Articler (Hardening: GIF/animation, фоновый update_all, online-retry, mobile-friendly). */
 
 import { api } from "./api.js?v=13";
 import {
@@ -23,13 +23,32 @@ const THEME_KEY = "article_studio_theme";
 const DRAFT_PREFIX = "articler_draft_";
 const AUTOSAVE_MS = 1000;
 const SEARCH_MS = 280;
-const TOAST_MS = 3400;
+const TOAST_MS = 3800;
 const MAX_UNDO = 40;
 const DESKTOP_PLATFORMS = new Set(["tdesktop", "macos", "web", "weba", "webk", "unigram"]);
 
-const MEDIA_ACCEPT = { photo: "image/jpeg,image/png,image/webp", video: "video/mp4,video/webm", audio: "audio/mpeg,audio/ogg,audio/mp4,audio/x-wav", document: "application/pdf,application/zip,text/plain" };
-const MEDIA_LABELS = { photo: "Загрузить фото", video: "Загрузить видео", audio: "Загрузить аудио", document: "Загрузить файл" };
-const REV_REASONS = { manual: "Вручную", publish: "Перед публикацией", update: "Перед обновлением поста", before_import_replace: "Перед заменой импортом", before_restore: "Перед откатом версии" };
+const MEDIA_ACCEPT = {
+  photo: "image/jpeg,image/png,image/webp",
+  video: "video/mp4,video/webm",
+  animation: "image/gif,video/mp4",
+  audio: "audio/mpeg,audio/ogg,audio/mp4,audio/x-wav",
+  document: "application/pdf,application/zip,text/plain",
+};
+const MEDIA_LABELS = {
+  photo: "Загрузить фото",
+  video: "Загрузить видео",
+  animation: "Загрузить GIF",
+  audio: "Загрузить аудио",
+  document: "Загрузить файл",
+};
+const REV_REASONS = {
+  manual: "Вручную",
+  publish: "Перед публикацией",
+  update: "Перед обновлением поста",
+  before_import_replace: "Перед заменой импортом",
+  before_restore: "Перед откатом версии",
+  before_snippet_propagate: "Перед массовой заменой сниппета",
+};
 
 const state = {
   user: null,
@@ -212,24 +231,27 @@ function switchView(viewName) {
   else if (viewName === "media") renderMediaLibrary();
 }
 
-/* --- Шторка добавления блока (мобильные) --- */
+/* --- Шторка добавления блока --- */
 function openAddBlockModal() { closeEmojiPicker(); els.addBlockModal.classList.remove("hidden"); syncBodyModalState(); }
 function closeAddBlockModal() { els.addBlockModal.classList.add("hidden"); syncBodyModalState(); }
-
 function appendNewBlock(type) {
   if (!state.activeArticle) return;
   pushUndoSnapshot(); haptic("light");
   state.activeArticle.blocks.push(createDefaultBlock(type));
-  scheduleAutosave(); renderBlocks();
-  closeAddBlockModal();
+  scheduleAutosave(); renderBlocks(); closeAddBlockModal();
   setTimeout(() => els.blocksContainer.lastElementChild?.scrollIntoView({ behavior: "smooth", block: "center" }), 30);
 }
 
-/* --- Оффлайн-черновик --- */
+/* --- Оффлайн-буфер и автодосылка --- */
 const draftKey = (id) => `${DRAFT_PREFIX}${id}`;
 function writeOfflineDraft(a) { if (a?.id) try { localStorage.setItem(draftKey(a.id), JSON.stringify({ id: a.id, title: a.title, blocks: a.blocks, settings: a.settings, savedAt: Date.now() })); } catch {} }
 function readOfflineDraft(id) { try { const r = localStorage.getItem(draftKey(id)); return r ? JSON.parse(r) : null; } catch { return null; } }
 function clearOfflineDraft(id) { if (id) try { localStorage.removeItem(draftKey(id)); } catch {} }
+
+function flushDirtyOnReconnect() {
+  if (!state.activeArticle || !state.dirty || state.savePromise) return;
+  saveActiveArticle({ silent: true });
+}
 
 function renderOfflineBanner(d) {
   els.offlineBanner.innerHTML = "";
@@ -370,7 +392,7 @@ function renderArticlesList() {
   }
 }
 
-/* --- Генератор обложек, оглавление, шаблоны/сниппеты, версии, импорт --- */
+/* --- Обложки, оглавление, шаблоны/сниппеты, версии, импорт --- */
 function initCoverSelects() {
   els.coverTemplateSelect.innerHTML = "";
   for (const t of COVER_TEMPLATES) { const o = document.createElement("option"); o.value = t.id; o.textContent = t.label; els.coverTemplateSelect.appendChild(o); }
@@ -446,7 +468,7 @@ function openSnippetEditModal(item) {
   state.editingSnippet = item; els.snippetEditTitle.value = item.title; els.snippetEditDesc.value = item.description || ""; els.snippetEditPropagate.checked = true;
   const first = item.blocks?.[0]; const ok = item.blocks?.length === 1 && first && typeof first.text === "string";
   els.snippetEditTextWrap.classList.toggle("hidden", !ok); els.snippetEditNote.classList.toggle("hidden", ok);
-  if (ok) els.snippetEditText.value = first.text; else els.snippetEditNote.textContent = "Сложный блок: можно обновить название/описание и разослать текущие блоки во все статьи.";
+  if (ok) els.snippetEditText.value = first.text; else els.snippetEditNote.textContent = "Сложный блок: можно обновить название/описание и разослать текущие блоки во все статьи (для каждой создаётся снимок в истории версий).";
   els.snippetEditModal.classList.remove("hidden"); syncBodyModalState();
 }
 function closeSnippetEditModal() { state.editingSnippet = null; els.snippetEditModal.classList.add("hidden"); syncBodyModalState(); }
@@ -555,10 +577,15 @@ function makeInlineMediaUpload(kind, onUploaded) {
   });
   l.append(s, inp); w.appendChild(l); return w;
 }
-function maybePhotoThumb(mediaId, url, alt) {
+function maybeMediaThumb(mediaId, url, alt, kind) {
   const asset = mediaId ? state.media.find((m) => m.id === mediaId) : null;
-  const cu = String(url || "").trim(); const src = asset?.preview_url || (/^https?:\/\//.test(cu) ? cu : "");
-  if (!src) return null; const img = document.createElement("img"); img.className = "block-media-thumb"; img.src = src; img.alt = alt || "Превью"; return img;
+  const cu = String(url || "").trim();
+  const isImageLike = kind === "photo" || (kind === "animation" && (!asset || asset.mime_type === "image/gif"));
+  if (!isImageLike) return null;
+  const src = asset?.preview_url || (/^https?:\/\//.test(cu) && (kind === "photo" || /\.gif(?:[?#]|$)/i.test(cu)) ? cu : "");
+  if (!src) return null;
+  const img = document.createElement("img"); img.className = "block-media-thumb"; img.src = src; img.alt = alt || "Превью";
+  return img;
 }
 
 /* --- Редактор блоков --- */
@@ -611,27 +638,29 @@ function renderBlockBody(block, bodyEl) {
     );
     bodyEl.append(tgRow, wrap, c); return;
   }
-  if (["photo", "video", "audio", "document"].includes(t)) {
+  if (["photo", "video", "animation", "audio", "document"].includes(t)) {
     bodyEl.appendChild(makeInlineMediaUpload(t, (u) => { block.media_id = u.id; block.url = ""; }));
-    if (t === "photo") { const th = maybePhotoThumb(block.media_id, block.url, block.caption); if (th) bodyEl.appendChild(th); }
+    const th = maybeMediaThumb(block.media_id, block.url, block.caption, t);
+    if (th) bodyEl.appendChild(th);
     bodyEl.append(
       makeField("Файл из медиатеки", makeMediaPicker(t, block.media_id, (v) => { block.media_id = v; if (v) block.url = ""; renderBlocks(); })),
       makeField("Внешний HTTPS URL", makeInput(block.url, "https://...", (v) => { block.url = v; if (v.trim()) block.media_id = ""; })),
       makeField("Подпись", makeFormattedField(block.caption, "Необязательно", (v) => (block.caption = v), { singleLine: true })),
       makeField("Источник или автор", makeFormattedField(block.credit, "Необязательно", (v) => (block.credit = v), { singleLine: true }))
     );
-    if (t === "photo" || t === "video") { const l = document.createElement("label"); l.className = "check-option"; const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = Boolean(block.spoiler); cb.addEventListener("change", () => { block.spoiler = cb.checked; scheduleAutosave(); }); l.append(cb, "Скрыть под спойлером"); bodyEl.appendChild(l); }
+    if (t === "photo" || t === "video" || t === "animation") { const l = document.createElement("label"); l.className = "check-option"; const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = Boolean(block.spoiler); cb.addEventListener("change", () => { block.spoiler = cb.checked; scheduleAutosave(); }); l.append(cb, "Скрыть под спойлером"); bodyEl.appendChild(l); }
     return;
   }
   if (t === "collage" || t === "slideshow") {
     block.items = Array.isArray(block.items) ? block.items : [];
     block.items.forEach((item, idx) => {
       const sub = document.createElement("div"); sub.className = "sub-block"; const kind = item.kind || "photo";
-      const allowed = t === "slideshow" ? ["photo", "video"] : ["photo", "video", "audio", "document"];
+      const allowed = t === "slideshow" ? ["photo", "video", "animation"] : ["photo", "video", "animation", "audio", "document"];
       const r = document.createElement("div"); r.className = "row-2";
-      r.append(makeField("Тип", makeSelect(allowed.map((k) => ({ value: k, label: k })), kind, (v) => { item.kind = v; item.media_id = ""; renderBlocks(); })), makeField("Медиатека", makeMediaPicker(kind, item.media_id, (v) => { item.media_id = v; if (v) item.url = ""; renderBlocks(); })));
+      r.append(makeField("Тип", makeSelect(allowed.map((k) => ({ value: k, label: getBlockLabel(k) })), kind, (v) => { item.kind = v; item.media_id = ""; renderBlocks(); })), makeField("Медиатека", makeMediaPicker(kind, item.media_id, (v) => { item.media_id = v; if (v) item.url = ""; renderBlocks(); })));
       sub.appendChild(makeInlineMediaUpload(kind, (u) => { item.media_id = u.id; item.url = ""; }));
-      if (kind === "photo") { const th = maybePhotoThumb(item.media_id, item.url, block.caption); if (th) sub.appendChild(th); }
+      const th = maybeMediaThumb(item.media_id, item.url, block.caption, kind);
+      if (th) sub.appendChild(th);
       sub.append(r, makeField("Внешний HTTPS URL", makeInput(item.url, "https://...", (v) => { item.url = v; if (v.trim()) item.media_id = ""; })), makeBtn("Убрать элемент", "btn btn--danger btn--sm", () => { pushUndoSnapshot(); block.items.splice(idx, 1); scheduleAutosave(); renderBlocks(); }));
       bodyEl.appendChild(sub);
     });
@@ -696,7 +725,6 @@ function renderBlocks() {
 }
 
 function renderPalette() {
-  // Заполняем ОБА списка (десктопную колонку и мобильную шторку) из одного каталога
   els.blockPalette.innerHTML = "";
   els.addBlockGrid.innerHTML = "";
   for (const item of BLOCK_CATALOG) {
@@ -741,14 +769,15 @@ async function refreshPreview() {
   } catch (e) { els.previewWarnings.textContent = e.message; els.previewWarnings.classList.remove("hidden"); els.compiledHtmlView.textContent = ""; }
 }
 
-/* --- Публикация --- */
+/* --- Публикация (включая фоновый update_all) --- */
 async function updateAllEditablePosts() {
   if (!state.activeArticle || !(await saveActiveArticle({ silent: true }))) return;
   els.btnHeaderUpdatePost.disabled = true; els.btnPublishUpdateAll.disabled = true;
   try {
     const res = await api.publishArticle(state.activeArticle.id, { mode: "update_all" });
     mergeArticleMetadata(res.article); renderPublishView();
-    if (res.errors?.length) showToast(`Ошибки: ${res.errors[0]}`, true);
+    if (res.status === "queued") showToast(`Фоновое обновление запущено (${res.queued_count} постов). Отчёт придёт в личку.`);
+    else if (res.errors?.length) showToast(`Ошибки: ${res.errors[0]}`, true);
     else if (res.summary?.updated > 0) showToast(`Обновлено постов: ${res.summary.updated}`);
     else showToast("Изменений нет — посты уже актуальны");
   } catch (e) { showToast(e.message, true); }
@@ -800,7 +829,7 @@ function renderMediaLibrary() {
   if (!state.media.length) { const p = document.createElement("p"); p.className = "section-hint"; p.textContent = "Медиафайлов пока нет."; els.mediaList.appendChild(p); return; }
   for (const item of state.media) {
     const card = document.createElement("div"); card.className = "media-item";
-    if (item.media_kind === "photo" && item.preview_url) { const img = document.createElement("img"); img.className = "media-item__thumb"; img.src = item.preview_url; img.alt = item.title; card.appendChild(img); }
+    if ((item.media_kind === "photo" || item.mime_type === "image/gif") && item.preview_url) { const img = document.createElement("img"); img.className = "media-item__thumb"; img.src = item.preview_url; img.alt = item.title; card.appendChild(img); }
     else { const ph = document.createElement("div"); ph.className = "media-item__placeholder"; ph.textContent = item.has_telegram_file_id ? `${item.media_kind} (Telegram)` : item.media_kind; card.appendChild(ph); }
     const title = document.createElement("div"); title.className = "media-item__title"; title.textContent = item.title;
     const acts = document.createElement("div"); acts.className = "media-item__actions";
@@ -814,6 +843,10 @@ function renderMediaLibrary() {
 
 /* --- События --- */
 function bindEvents() {
+  // Автодосылка оффлайн-правок при возврате сети или фокуса в WebView
+  window.addEventListener("online", flushDirtyOnReconnect);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") flushDirtyOnReconnect(); });
+
   els.btnCreateArticle.addEventListener("click", createNewArticle);
   els.btnOpenAddBlock.addEventListener("click", openAddBlockModal);
   els.btnCloseAddBlock.addEventListener("click", closeAddBlockModal);
