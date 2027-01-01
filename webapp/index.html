@@ -23,7 +23,7 @@
     <link rel="preconnect" href="https://fonts.cdnfonts.com" crossorigin />
     <link href="https://fonts.cdnfonts.com/css/akrobat" rel="stylesheet" />
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="styles.css?v=15" />
+    <link rel="stylesheet" href="styles.css?v=16" />
   </head>
   <body>
     <div id="app" class="studio">
@@ -103,18 +103,22 @@
                 <div id="blocks-container" class="blocks-stack"></div>
               </div>
 
+              <!-- На мобильном/планшете эта панель поднимается НАД черновиком (order: -1) -->
               <aside class="palette-panel" aria-label="Инструменты и палитра блоков">
                 <div class="palette-panel__sticky">
                   <div class="palette-tools">
-                    <button id="btn-build-toc" class="btn btn--primary palette-import-btn" type="button">Собрать оглавление</button>
-                    <button id="btn-open-cover" class="btn btn--secondary palette-import-btn" type="button">Создать обложку</button>
-                    <button id="btn-open-templates-editor" class="btn btn--secondary palette-import-btn" type="button">Шаблоны и сниппеты</button>
-                    <button id="btn-open-import-editor" class="btn btn--secondary palette-import-btn" type="button">Импорт разметки</button>
-                    <button id="btn-open-emoji-palette" class="btn btn--secondary palette-import-btn" type="button">Премиум-эмодзи</button>
+                    <button id="btn-open-cover" class="btn btn--secondary palette-tool-btn" type="button">Обложка</button>
+                    <button id="btn-build-toc" class="btn btn--secondary palette-tool-btn" type="button">Оглавление</button>
+                    <button id="btn-open-templates-editor" class="btn btn--secondary palette-tool-btn" type="button">Шаблоны</button>
+                    <button id="btn-open-import-editor" class="btn btn--secondary palette-tool-btn" type="button">Импорт</button>
+                    <button id="btn-open-emoji-palette" class="btn btn--secondary palette-tool-btn" type="button">Эмодзи</button>
                   </div>
-                  <h2 class="section-heading">Добавить блок</h2>
-                  <p class="section-hint">Порядок меняется перетаскиванием за ⋮⋮ или стрелками.</p>
-                  <div id="block-palette" class="palette-grid"></div>
+
+                  <div class="palette-blocks-section">
+                    <h2 class="section-heading">Добавить блок</h2>
+                    <p class="section-hint">Порядок меняется перетаскиванием за ⋮⋮ или стрелками.</p>
+                    <div id="block-palette" class="palette-grid"></div>
+                  </div>
                 </div>
               </aside>
             </div>
@@ -229,6 +233,28 @@
             <p class="section-hint">Любое фото, видео, аудио или файл, отправленные боту в чат, также попадают сюда.</p>
             <div id="media-list" class="media-grid"></div>
           </main>
+        </div>
+      </div>
+
+      <!-- Нижняя закреплённая кнопка добавления блока (только мобильный/планшет в режиме Редактор) -->
+      <div id="mobile-add-block-bar" class="mobile-add-bar hidden">
+        <button id="btn-open-add-block" class="btn btn--primary mobile-add-bar__btn" type="button">
+          + Добавить блок
+        </button>
+      </div>
+
+      <!-- Шторка выбора нового блока (мобильный/планшет) -->
+      <div id="add-block-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="add-block-modal-title">
+        <div class="modal__backdrop" data-close-modal="add-block"></div>
+        <div class="modal__panel">
+          <div class="modal__head">
+            <div>
+              <h2 id="add-block-modal-title" class="modal__title">Добавить блок</h2>
+              <p class="modal__subtitle">Блок появится в конце статьи.</p>
+            </div>
+            <button id="btn-close-add-block" class="icon-btn" type="button" aria-label="Закрыть выбор блока">✕</button>
+          </div>
+          <div id="add-block-grid" class="add-block-grid"></div>
         </div>
       </div>
 
@@ -429,6 +455,6 @@
       <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
     </div>
 
-    <script type="module" src="app.js?v=15"></script>
+    <script type="module" src="app.js?v=16"></script>
   </body>
 </html>

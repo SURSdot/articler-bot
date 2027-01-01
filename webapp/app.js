@@ -1,4 +1,4 @@
-/** Главный контроллер Articler (Этап 2: линия «Показать ещё», оглавление, генератор обложек, шаблоны/сниппеты + фундамент). */
+/** Главный контроллер Articler (Mobile-Friendly v16 + Этап 2 + фундамент). */
 
 import { api } from "./api.js?v=13";
 import {
@@ -27,60 +27,24 @@ const TOAST_MS = 3400;
 const MAX_UNDO = 40;
 const DESKTOP_PLATFORMS = new Set(["tdesktop", "macos", "web", "weba", "webk", "unigram"]);
 
-const MEDIA_ACCEPT = {
-  photo: "image/jpeg,image/png,image/webp",
-  video: "video/mp4,video/webm",
-  audio: "audio/mpeg,audio/ogg,audio/mp4,audio/x-wav",
-  document: "application/pdf,application/zip,text/plain",
-};
-const MEDIA_LABELS = {
-  photo: "Загрузить фото",
-  video: "Загрузить видео",
-  audio: "Загрузить аудио",
-  document: "Загрузить файл",
-};
-const REV_REASONS = {
-  manual: "Вручную",
-  publish: "Перед публикацией",
-  update: "Перед обновлением поста",
-  before_import_replace: "Перед заменой импортом",
-  before_restore: "Перед откатом версии",
-};
+const MEDIA_ACCEPT = { photo: "image/jpeg,image/png,image/webp", video: "video/mp4,video/webm", audio: "audio/mpeg,audio/ogg,audio/mp4,audio/x-wav", document: "application/pdf,application/zip,text/plain" };
+const MEDIA_LABELS = { photo: "Загрузить фото", video: "Загрузить видео", audio: "Загрузить аудио", document: "Загрузить файл" };
+const REV_REASONS = { manual: "Вручную", publish: "Перед публикацией", update: "Перед обновлением поста", before_import_replace: "Перед заменой импортом", before_restore: "Перед откатом версии" };
 
 const state = {
   user: null,
   limits: { max_chars: 32768, fold_chars: 8000, max_blocks: 500, max_media: 50, max_upload_size_mb: 20, max_import_chars: 200000, trash_retention_days: 30 },
-  articles: [],
-  articlesFilter: "all",
-  articlesSearch: "",
-  channels: [],
-  media: [],
-  snippets: [],
-  activeArticle: null,
-  activeTab: "articles",
-  dirty: false,
-  editVersion: 0,
-  savedVersion: 0,
-  savePromise: null,
-  lastCompiledHtml: "",
-  saveTimer: null,
-  searchTimer: null,
-  toastTimer: null,
-  importTarget: "new",
-  importFormat: "auto",
-  importMode: "append",
-  deliveryMode: "direct",
-  templatesTab: "builtin",
-  editingSnippet: null,
-  coverPhotoImg: null,
-  undoStack: [],
-  redoStack: [],
-  dragSourceIndex: null,
+  articles: [], articlesFilter: "all", articlesSearch: "", channels: [], media: [], snippets: [],
+  activeArticle: null, activeTab: "articles", dirty: false, editVersion: 0, savedVersion: 0,
+  savePromise: null, lastCompiledHtml: "", saveTimer: null, searchTimer: null, toastTimer: null,
+  importTarget: "new", importFormat: "auto", importMode: "append", deliveryMode: "direct",
+  templatesTab: "builtin", editingSnippet: null, coverPhotoImg: null,
+  undoStack: [], redoStack: [], dragSourceIndex: null,
 };
 
 const $ = (id) => document.getElementById(id);
 const els = {
-  saveStatus: $("save-status"), btnUndo: $("btn-undo"), btnRedo: $("btn-redo"),
+  app: $("app"), saveStatus: $("save-status"), btnUndo: $("btn-undo"), btnRedo: $("btn-redo"),
   btnOpenRevisions: $("btn-open-revisions"), btnHeaderUpdatePost: $("btn-header-update-post"),
   btnSaveNow: $("btn-save-now"), usagePill: $("usage-pill"), usageRail: $("usage-rail"),
   usageBarFill: $("usage-bar-fill"), themeToggle: $("theme-toggle"), tabs: $("tabs"),
@@ -90,6 +54,8 @@ const els = {
   btnCreateArticle: $("btn-create-article"), offlineBanner: $("offline-banner"),
   articleTitle: $("article-title"), settingRtl: $("setting-rtl"), settingSkipEntities: $("setting-skip-entities"),
   blocksContainer: $("blocks-container"), blockPalette: $("block-palette"),
+  mobileAddBlockBar: $("mobile-add-block-bar"), btnOpenAddBlock: $("btn-open-add-block"),
+  addBlockModal: $("add-block-modal"), btnCloseAddBlock: $("btn-close-add-block"), addBlockGrid: $("add-block-grid"),
   btnBuildToc: $("btn-build-toc"), btnOpenCover: $("btn-open-cover"),
   btnOpenTemplatesEditor: $("btn-open-templates-editor"), btnOpenImportEditor: $("btn-open-import-editor"),
   btnOpenEmojiPalette: $("btn-open-emoji-palette"),
@@ -130,10 +96,8 @@ const els = {
   toast: $("toast"),
 };
 
-/* --- Тема --- */
-
+/* --- Тема и утилиты --- */
 const getTheme = () => (document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light");
-
 function applyTheme(theme, { persist = false } = {}) {
   const n = theme === "dark" ? "dark" : "light";
   document.documentElement.setAttribute("data-theme", n);
@@ -143,19 +107,14 @@ function applyTheme(theme, { persist = false } = {}) {
   const c = n === "dark" ? "#000000" : "#F7F7F7";
   try { tg?.setHeaderColor?.(c); tg?.setBackgroundColor?.(c); } catch {}
 }
-
 function initTheme() {
   applyTheme(getTheme());
   els.themeToggle.addEventListener("click", () => applyTheme(getTheme() === "dark" ? "light" : "dark", { persist: true }));
   window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", (ev) => {
     try { if (!localStorage.getItem(THEME_KEY)) applyTheme(ev.matches ? "dark" : "light"); } catch { applyTheme(ev.matches ? "dark" : "light"); }
   });
-  tg?.onEvent?.("themeChanged", () => {
-    try { if (!localStorage.getItem(THEME_KEY) && tg?.colorScheme) applyTheme(tg.colorScheme); } catch {}
-  });
+  tg?.onEvent?.("themeChanged", () => { try { if (!localStorage.getItem(THEME_KEY) && tg?.colorScheme) applyTheme(tg.colorScheme); } catch {} });
 }
-
-/* --- Утилиты --- */
 
 const haptic = (type = "light") => { try { tg?.HapticFeedback?.impactOccurred?.(type); } catch {} };
 const setStatus = (t) => { els.saveStatus.textContent = t; };
@@ -172,10 +131,9 @@ function showToast(message, isError = false) {
 }
 
 function syncBodyModalState() {
-  const anyOpen = [els.importModal, els.revisionsModal, els.coverModal, els.templatesModal, els.snippetEditModal].some(isModalOpen);
+  const anyOpen = [els.addBlockModal, els.importModal, els.revisionsModal, els.coverModal, els.templatesModal, els.snippetEditModal].some(isModalOpen);
   document.body.classList.toggle("modal-open", anyOpen);
 }
-
 function syncSegmented(groupEl, attr, val) {
   groupEl.querySelectorAll(".segmented__btn").forEach((btn) => {
     const active = btn.dataset[attr] === val;
@@ -183,13 +141,11 @@ function syncSegmented(groupEl, attr, val) {
     btn.setAttribute("aria-pressed", String(active));
   });
 }
-
 function applySafeAreas() {
   if (!tg) return;
   document.documentElement.style.setProperty("--tg-content-safe-area-inset-top", `${tg.contentSafeAreaInset?.top || 0}px`);
   document.documentElement.style.setProperty("--tg-safe-area-inset-bottom", `${tg.safeAreaInset?.bottom || 0}px`);
 }
-
 function requestDesktopFullscreen() {
   if (!tg || !DESKTOP_PLATFORMS.has(String(tg.platform || "").toLowerCase())) return;
   if (tg.isFullscreen || typeof tg.requestFullscreen !== "function") return;
@@ -211,44 +167,39 @@ function countArticleChars(article) {
 }
 
 function updateUsagePill(exactChars = null) {
-  if (!state.activeArticle) {
-    els.usageBarFill.style.width = "0%";
-    els.usageBarFill.classList.remove("warn", "danger");
-    return;
-  }
-  const value = exactChars !== null ? exactChars : countArticleChars(state.activeArticle);
+  if (!state.activeArticle) { els.usageBarFill.style.width = "0%"; els.usageBarFill.classList.remove("warn", "danger"); return; }
+  const val = exactChars !== null ? exactChars : countArticleChars(state.activeArticle);
   const max = state.limits.max_chars;
-  const pct = Math.min(100, Math.round((value / max) * 1000) / 10);
-  const isWarn = value > max * 0.8 && value <= max;
-  const isDanger = value > max;
-  els.usagePill.textContent = `${value.toLocaleString("ru-RU")} / ${max.toLocaleString("ru-RU")}`;
-  els.usagePill.classList.toggle("warn", isWarn);
-  els.usagePill.classList.toggle("danger", isDanger);
+  const pct = Math.min(100, Math.round((val / max) * 1000) / 10);
+  const warn = val > max * 0.8 && val <= max;
+  const danger = val > max;
+  els.usagePill.textContent = `${val.toLocaleString("ru-RU")} / ${max.toLocaleString("ru-RU")}`;
+  els.usagePill.classList.toggle("warn", warn);
+  els.usagePill.classList.toggle("danger", danger);
   els.usageBarFill.style.width = `${pct}%`;
-  els.usageBarFill.classList.toggle("warn", isWarn);
-  els.usageBarFill.classList.toggle("danger", isDanger);
+  els.usageBarFill.classList.toggle("warn", warn);
+  els.usageBarFill.classList.toggle("danger", danger);
 }
 
 const getEditablePubs = () => (state.activeArticle?.publications || []).filter((p) => p.status === "active" && p.delivery_mode === "direct");
 
 function syncHeaderControls() {
   const isOpen = state.activeTab !== "articles" && Boolean(state.activeArticle);
-  [els.tabs, els.btnSaveNow, els.usagePill, els.usageRail, els.saveStatus, els.btnUndo, els.btnRedo, els.btnOpenRevisions]
-    .forEach((el) => el.classList.toggle("hidden", !isOpen));
+  const showMobileBar = state.activeTab === "editor" && Boolean(state.activeArticle);
+  [els.tabs, els.btnSaveNow, els.usagePill, els.usageRail, els.saveStatus, els.btnUndo, els.btnRedo, els.btnOpenRevisions].forEach((el) => el.classList.toggle("hidden", !isOpen));
+  els.mobileAddBlockBar.classList.toggle("hidden", !showMobileBar);
+  els.app.classList.toggle("has-mobile-add-bar", showMobileBar);
   const pubs = isOpen ? getEditablePubs() : [];
   els.btnHeaderUpdatePost.classList.toggle("hidden", pubs.length === 0);
   els.btnHeaderUpdatePost.textContent = pubs.length > 1 ? "Обновить посты" : "Обновить пост";
 }
 
-function syncBackButton() {
-  if (!tg?.BackButton) return;
-  if (state.activeArticle) tg.BackButton.show(); else tg.BackButton.hide();
-}
+function syncBackButton() { if (tg?.BackButton) { if (state.activeArticle) tg.BackButton.show(); else tg.BackButton.hide(); } }
 
 function switchView(viewName) {
   state.activeTab = viewName;
   syncHeaderControls();
-  if (viewName !== "editor") closeEmojiPicker();
+  if (viewName !== "editor") { closeEmojiPicker(); closeAddBlockModal(); }
   Object.entries(els.views).forEach(([k, node]) => node.classList.toggle("hidden", k !== viewName));
   els.tabs.querySelectorAll(".studio-nav__item").forEach((btn) => {
     const active = btn.dataset.tab === viewName;
@@ -261,84 +212,58 @@ function switchView(viewName) {
   else if (viewName === "media") renderMediaLibrary();
 }
 
-/* --- Оффлайн-черновик --- */
+/* --- Шторка добавления блока (мобильные) --- */
+function openAddBlockModal() { closeEmojiPicker(); els.addBlockModal.classList.remove("hidden"); syncBodyModalState(); }
+function closeAddBlockModal() { els.addBlockModal.classList.add("hidden"); syncBodyModalState(); }
 
-const draftKey = (id) => `${DRAFT_PREFIX}${id}`;
-function writeOfflineDraft(a) {
-  if (!a?.id) return;
-  try { localStorage.setItem(draftKey(a.id), JSON.stringify({ id: a.id, title: a.title, blocks: a.blocks, settings: a.settings, savedAt: Date.now() })); } catch {}
+function appendNewBlock(type) {
+  if (!state.activeArticle) return;
+  pushUndoSnapshot(); haptic("light");
+  state.activeArticle.blocks.push(createDefaultBlock(type));
+  scheduleAutosave(); renderBlocks();
+  closeAddBlockModal();
+  setTimeout(() => els.blocksContainer.lastElementChild?.scrollIntoView({ behavior: "smooth", block: "center" }), 30);
 }
-function readOfflineDraft(id) { try { const r = localStorage.getItem(draftKey(id)); return r ? JSON.parse(r) : null; } catch { return null; } }
-function clearOfflineDraft(id) { try { if (id) localStorage.removeItem(draftKey(id)); } catch {} }
 
-function renderOfflineBanner(localDraft) {
+/* --- Оффлайн-черновик --- */
+const draftKey = (id) => `${DRAFT_PREFIX}${id}`;
+function writeOfflineDraft(a) { if (a?.id) try { localStorage.setItem(draftKey(a.id), JSON.stringify({ id: a.id, title: a.title, blocks: a.blocks, settings: a.settings, savedAt: Date.now() })); } catch {} }
+function readOfflineDraft(id) { try { const r = localStorage.getItem(draftKey(id)); return r ? JSON.parse(r) : null; } catch { return null; } }
+function clearOfflineDraft(id) { if (id) try { localStorage.removeItem(draftKey(id)); } catch {} }
+
+function renderOfflineBanner(d) {
   els.offlineBanner.innerHTML = "";
-  if (!localDraft) { els.offlineBanner.classList.add("hidden"); return; }
-  const text = document.createElement("span");
-  text.textContent = `Найдены несинхронизированные локальные правки от ${new Date(localDraft.savedAt).toLocaleString("ru-RU")}.`;
-  const actions = document.createElement("div");
-  actions.className = "actions-row";
-  actions.style.marginTop = "8px";
-  actions.append(
+  if (!d) { els.offlineBanner.classList.add("hidden"); return; }
+  const txt = document.createElement("span");
+  txt.textContent = `Найдены несинхронизированные локальные правки от ${new Date(d.savedAt).toLocaleString("ru-RU")}.`;
+  const a = document.createElement("div"); a.className = "actions-row"; a.style.marginTop = "8px";
+  a.append(
     makeBtn("Восстановить", "btn btn--primary btn--sm", () => {
       pushUndoSnapshot();
-      state.activeArticle.title = localDraft.title;
-      state.activeArticle.blocks = Array.isArray(localDraft.blocks) ? localDraft.blocks : [];
-      state.activeArticle.settings = localDraft.settings || state.activeArticle.settings;
-      els.articleTitle.value = state.activeArticle.title;
-      els.settingRtl.checked = Boolean(state.activeArticle.settings.is_rtl);
-      els.settingSkipEntities.checked = Boolean(state.activeArticle.settings.skip_entity_detection);
-      renderBlocks();
-      els.offlineBanner.classList.add("hidden");
-      scheduleAutosave();
-      showToast("Локальные правки восстановлены");
+      state.activeArticle.title = d.title; state.activeArticle.blocks = Array.isArray(d.blocks) ? d.blocks : []; state.activeArticle.settings = d.settings || state.activeArticle.settings;
+      els.articleTitle.value = state.activeArticle.title; els.settingRtl.checked = Boolean(state.activeArticle.settings.is_rtl); els.settingSkipEntities.checked = Boolean(state.activeArticle.settings.skip_entity_detection);
+      renderBlocks(); els.offlineBanner.classList.add("hidden"); scheduleAutosave(); showToast("Восстановлено");
     }),
-    makeBtn("Отбросить", "btn btn--ghost btn--sm", () => {
-      clearOfflineDraft(state.activeArticle.id);
-      els.offlineBanner.classList.add("hidden");
-    })
+    makeBtn("Отбросить", "btn btn--ghost btn--sm", () => { clearOfflineDraft(state.activeArticle.id); els.offlineBanner.classList.add("hidden"); })
   );
-  els.offlineBanner.append(text, actions);
-  els.offlineBanner.classList.remove("hidden");
+  els.offlineBanner.append(txt, a); els.offlineBanner.classList.remove("hidden");
 }
 
 /* --- Undo / Redo --- */
-
 const cloneSnap = () => (state.activeArticle ? { title: state.activeArticle.title, blocks: JSON.parse(JSON.stringify(state.activeArticle.blocks || [])) } : null);
 function updateUndoBtns() { els.btnUndo.disabled = !state.undoStack.length; els.btnRedo.disabled = !state.redoStack.length; }
-function pushUndoSnapshot() {
-  const s = cloneSnap();
-  if (!s) return;
-  state.undoStack.push(s);
-  if (state.undoStack.length > MAX_UNDO) state.undoStack.shift();
-  state.redoStack = [];
-  updateUndoBtns();
-}
-function applySnap(s) {
-  if (!state.activeArticle || !s) return;
-  state.activeArticle.title = s.title;
-  state.activeArticle.blocks = JSON.parse(JSON.stringify(s.blocks));
-  els.articleTitle.value = s.title;
-  renderBlocks();
-  scheduleAutosave();
-  updateUndoBtns();
-}
+function pushUndoSnapshot() { const s = cloneSnap(); if (!s) return; state.undoStack.push(s); if (state.undoStack.length > MAX_UNDO) state.undoStack.shift(); state.redoStack = []; updateUndoBtns(); }
+function applySnap(s) { if (!state.activeArticle || !s) return; state.activeArticle.title = s.title; state.activeArticle.blocks = JSON.parse(JSON.stringify(s.blocks)); els.articleTitle.value = s.title; renderBlocks(); scheduleAutosave(); updateUndoBtns(); }
 function performUndo() { if (state.activeArticle && state.undoStack.length) { state.redoStack.push(cloneSnap()); applySnap(state.undoStack.pop()); showToast("Отменено"); } }
 function performRedo() { if (state.activeArticle && state.redoStack.length) { state.undoStack.push(cloneSnap()); applySnap(state.redoStack.pop()); showToast("Возвращено"); } }
 
 /* --- Автосохранение --- */
-
 function scheduleAutosave() {
   if (!state.activeArticle) return;
-  state.editVersion += 1;
-  state.dirty = true;
-  setStatus("Есть изменения");
-  writeOfflineDraft(state.activeArticle);
-  updateUsagePill();
-  clearTimeout(state.saveTimer);
-  state.saveTimer = setTimeout(() => saveActiveArticle({ silent: true }), AUTOSAVE_MS);
+  state.editVersion += 1; state.dirty = true; setStatus("Есть изменения");
+  writeOfflineDraft(state.activeArticle); updateUsagePill();
+  clearTimeout(state.saveTimer); state.saveTimer = setTimeout(() => saveActiveArticle({ silent: true }), AUTOSAVE_MS);
 }
-
 function mergeArticleMetadata(article) {
   if (!state.activeArticle || state.activeArticle.id !== article.id) return;
   for (const k of ["updated_at", "published_channel_id", "published_message_id", "published_at", "publications_count", "scheduled_count", "has_unpublished_changes"]) {
@@ -348,40 +273,23 @@ function mergeArticleMetadata(article) {
   if (Array.isArray(article.scheduled_posts)) state.activeArticle.scheduled_posts = article.scheduled_posts;
   syncHeaderControls();
 }
-
 async function saveActiveArticle({ silent = false, force = false } = {}) {
   if (!state.activeArticle) return true;
   clearTimeout(state.saveTimer);
-  if (state.savePromise) {
-    const prevOk = await state.savePromise;
-    if (!force && state.editVersion <= state.savedVersion) return prevOk;
-  }
+  if (state.savePromise) { const ok = await state.savePromise; if (!force && state.editVersion <= state.savedVersion) return ok; }
   const loop = async () => {
-    let shouldForce = force;
-    while (state.activeArticle && (shouldForce || state.editVersion > state.savedVersion)) {
-      const target = state.activeArticle;
-      const version = state.editVersion;
-      shouldForce = false;
-      setStatus("Сохранение");
+    let f = force;
+    while (state.activeArticle && (f || state.editVersion > state.savedVersion)) {
+      const target = state.activeArticle; const ver = state.editVersion; f = false; setStatus("Сохранение");
       try {
-        const res = await api.updateArticle(target.id, {
-          title: (target.title || "").trim() || "Без названия",
-          blocks: target.blocks || [],
-          settings: target.settings || { is_rtl: false, skip_entity_detection: false },
-        });
+        const res = await api.updateArticle(target.id, { title: (target.title || "").trim() || "Без названия", blocks: target.blocks || [], settings: target.settings || { is_rtl: false, skip_entity_detection: false } });
         mergeArticleMetadata(res.article);
         const idx = state.articles.findIndex((a) => a.id === res.article.id);
         if (idx >= 0) state.articles[idx] = res.article;
-        state.savedVersion = Math.max(state.savedVersion, version);
+        state.savedVersion = Math.max(state.savedVersion, ver);
         state.dirty = state.editVersion > state.savedVersion;
         if (!state.dirty) clearOfflineDraft(target.id);
-      } catch (err) {
-        state.dirty = true;
-        setStatus("Оффлайн — сохранено локально");
-        writeOfflineDraft(target);
-        showToast(err.message, true);
-        return false;
-      }
+      } catch (e) { state.dirty = true; setStatus("Оффлайн"); writeOfflineDraft(target); showToast(e.message, true); return false; }
     }
     if (!state.dirty) { setStatus("Сохранено"); if (!silent) showToast("Сохранено"); }
     return true;
@@ -391,69 +299,43 @@ async function saveActiveArticle({ silent = false, force = false } = {}) {
 }
 
 /* --- Список статей --- */
-
 async function reloadArticlesList() {
-  try {
-    const res = await api.listArticles({ status: state.articlesFilter, search: state.articlesSearch });
-    state.articles = res.items;
-    renderArticlesList();
-  } catch (err) { showToast(err.message, true); }
+  try { state.articles = (await api.listArticles({ status: state.articlesFilter, search: state.articlesSearch })).items; renderArticlesList(); }
+  catch (e) { showToast(e.message, true); }
 }
-
-async function openArticle(articleId) {
+async function openArticle(id) {
   try {
-    const res = await api.getArticle(articleId);
+    const res = await api.getArticle(id);
     state.activeArticle = res.article;
     state.activeArticle.blocks = Array.isArray(res.article.blocks) ? res.article.blocks : [];
     state.activeArticle.settings = res.article.settings || { is_rtl: false, skip_entity_detection: false };
     state.activeArticle.publications = Array.isArray(res.article.publications) ? res.article.publications : [];
     state.activeArticle.scheduled_posts = Array.isArray(res.article.scheduled_posts) ? res.article.scheduled_posts : [];
-    state.editVersion = 0; state.savedVersion = 0; state.dirty = false;
-    state.undoStack = []; state.redoStack = []; updateUndoBtns();
+    state.editVersion = 0; state.savedVersion = 0; state.dirty = false; state.undoStack = []; state.redoStack = []; updateUndoBtns();
     els.articleTitle.value = state.activeArticle.title;
     els.settingRtl.checked = Boolean(state.activeArticle.settings.is_rtl);
     els.settingSkipEntities.checked = Boolean(state.activeArticle.settings.skip_entity_detection);
-    setStatus("Сохранено");
-    renderBlocks();
-    updateUsagePill();
-    renderOfflineBanner(readOfflineDraft(articleId));
-    switchView("editor");
-  } catch (err) { showToast(err.message, true); }
+    setStatus("Сохранено"); renderBlocks(); updateUsagePill(); renderOfflineBanner(readOfflineDraft(id)); switchView("editor");
+  } catch (e) { showToast(e.message, true); }
 }
-
 async function createArticleWithPayload(title, blocks) {
   haptic("medium");
-  try {
-    const res = await api.createArticle({ title, blocks, settings: { is_rtl: false, skip_entity_detection: false } });
-    await openArticle(res.article.id);
-  } catch (err) { showToast(err.message, true); }
+  try { await openArticle((await api.createArticle({ title, blocks, settings: { is_rtl: false, skip_entity_detection: false } })).article.id); }
+  catch (e) { showToast(e.message, true); }
 }
-
-const createNewArticle = () => createArticleWithPayload("Новая статья", [
-  { type: "heading", level: 1, text: "Заголовок статьи", anchor: "" },
-  { type: "paragraph", text: "Выделите любой фрагмент текста, чтобы отформатировать его через контекстное меню." },
-]);
+const createNewArticle = () => createArticleWithPayload("Новая статья", [{ type: "heading", level: 1, text: "Заголовок статьи", anchor: "" }, { type: "paragraph", text: "Выделите фрагмент текста для форматирования." }]);
 
 function renderArticlesList() {
   els.articlesList.innerHTML = "";
   const isTrash = state.articlesFilter === "trash";
   if (!state.articles.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    const h = document.createElement("h2"); h.className = "empty-state__title";
-    h.textContent = isTrash ? "Корзина пуста" : (state.articlesSearch ? "Ничего не найдено" : "Статей пока нет");
-    const p = document.createElement("p"); p.className = "empty-state__text";
-    p.textContent = isTrash ? `Удалённые статьи хранятся ${state.limits.trash_retention_days} дней.` : (state.articlesSearch ? "Попробуйте изменить запрос или фильтр." : "Создайте черновик, выберите шаблон или импортируйте готовую разметку.");
+    const empty = document.createElement("div"); empty.className = "empty-state";
+    const h = document.createElement("h2"); h.className = "empty-state__title"; h.textContent = isTrash ? "Корзина пуста" : (state.articlesSearch ? "Ничего не найдено" : "Статей пока нет");
+    const p = document.createElement("p"); p.className = "empty-state__text"; p.textContent = isTrash ? `Удалённые статьи хранятся ${state.limits.trash_retention_days} дней.` : (state.articlesSearch ? "Попробуйте изменить запрос или фильтр." : "Создайте черновик, выберите шаблон или импортируйте разметку.");
     empty.append(h, p);
-    if (!isTrash && !state.articlesSearch) {
-      const a = document.createElement("div"); a.className = "actions-row";
-      a.append(makeBtn("Создать статью", "btn btn--primary", createNewArticle), makeBtn("Шаблоны", "btn btn--secondary", () => openTemplatesModal("builtin")));
-      empty.appendChild(a);
-    }
-    els.articlesList.appendChild(empty);
-    return;
+    if (!isTrash && !state.articlesSearch) { const a = document.createElement("div"); a.className = "actions-row"; a.append(makeBtn("Создать статью", "btn btn--primary", createNewArticle), makeBtn("Шаблоны", "btn btn--secondary", () => openTemplatesModal("builtin"))); empty.appendChild(a); }
+    els.articlesList.appendChild(empty); return;
   }
-
   for (const article of state.articles) {
     const row = document.createElement("article"); row.className = "article-row";
     const content = document.createElement("div"); content.className = "article-row__content";
@@ -468,11 +350,9 @@ function renderArticlesList() {
     meta.appendChild(st);
     if (!isTrash && article.scheduled_count > 0) { const s = document.createElement("span"); s.textContent = `Запланировано: ${article.scheduled_count}`; meta.appendChild(s); }
     const bc = document.createElement("span"); bc.textContent = `Блоков: ${(article.blocks || []).length}`;
-    const cc = document.createElement("span"); cc.textContent = `Символов: ${countArticleChars(article).toLocaleString("ru-RU")} / ${state.limits.max_chars.toLocaleString("ru-RU")}`;
+    const cc = document.createElement("span"); cc.textContent = `${countArticleChars(article).toLocaleString("ru-RU")} / ${state.limits.max_chars.toLocaleString("ru-RU")}`;
     const dt = document.createElement("span"); dt.textContent = fmtDate(article.updated_at);
-    meta.append(bc, cc, dt);
-    content.append(title, meta);
-
+    meta.append(bc, cc, dt); content.append(title, meta);
     const acts = document.createElement("div"); acts.className = "article-row__actions";
     if (isTrash) {
       acts.append(
@@ -486,330 +366,176 @@ function renderArticlesList() {
         makeBtn("В корзину", "btn btn--danger btn--sm", async () => { try { await api.deleteArticle(article.id); showToast(`В корзине (${state.limits.trash_retention_days} дн.)`); reloadArticlesList(); } catch (e) { showToast(e.message, true); } })
       );
     }
-    row.append(content, acts);
-    els.articlesList.appendChild(row);
+    row.append(content, acts); els.articlesList.appendChild(row);
   }
 }
 
-/* --- Генератор обложек на Canvas --- */
-
+/* --- Генератор обложек, оглавление, шаблоны/сниппеты, версии, импорт --- */
 function initCoverSelects() {
   els.coverTemplateSelect.innerHTML = "";
   for (const t of COVER_TEMPLATES) { const o = document.createElement("option"); o.value = t.id; o.textContent = t.label; els.coverTemplateSelect.appendChild(o); }
   els.coverSizeSelect.innerHTML = "";
   for (const s of COVER_SIZES) { const o = document.createElement("option"); o.value = s.id; o.textContent = s.label; els.coverSizeSelect.appendChild(o); }
 }
-
 function redrawCover() {
   const tpl = els.coverTemplateSelect.value || "monochrome-light";
   els.coverPhotoWrap.classList.toggle("hidden", tpl !== "photo-overlay");
-  renderCoverCanvas(els.coverCanvas, {
-    template: tpl,
-    sizeId: els.coverSizeSelect.value || "1280x720",
-    title: els.coverTitleInput.value.trim() || "Заголовок статьи",
-    rubric: els.coverRubricInput.value,
-    meta: els.coverMetaInput.value,
-    showLogo: els.coverShowLogo.checked,
-    photoImg: state.coverPhotoImg,
-  });
+  renderCoverCanvas(els.coverCanvas, { template: tpl, sizeId: els.coverSizeSelect.value || "1280x720", title: els.coverTitleInput.value.trim() || "Заголовок статьи", rubric: els.coverRubricInput.value, meta: els.coverMetaInput.value, showLogo: els.coverShowLogo.checked, photoImg: state.coverPhotoImg });
 }
-
 function openCoverModal() {
-  closeEmojiPicker();
-  els.coverTitleInput.value = state.activeArticle?.title || "Заголовок статьи";
-  if (!els.coverMetaInput.value) {
-    els.coverMetaInput.value = new Date().toLocaleDateString("ru-RU", { month: "long", year: "numeric" });
-  }
-  els.coverModal.classList.remove("hidden");
-  syncBodyModalState();
-  redrawCover();
+  closeEmojiPicker(); els.coverTitleInput.value = state.activeArticle?.title || "Заголовок статьи";
+  if (!els.coverMetaInput.value) els.coverMetaInput.value = new Date().toLocaleDateString("ru-RU", { month: "long", year: "numeric" });
+  els.coverModal.classList.remove("hidden"); syncBodyModalState(); redrawCover();
 }
-
 function closeCoverModal() { els.coverModal.classList.add("hidden"); syncBodyModalState(); }
-
-/* --- Авто-оглавление --- */
 
 function handleBuildToc() {
   if (!state.activeArticle) return;
   const { blocks, count } = buildOrUpdateTableOfContents(state.activeArticle.blocks || []);
   if (!count) { showToast("Добавьте хотя бы один заголовок H2 или H3", true); return; }
-  pushUndoSnapshot();
-  state.activeArticle.blocks = blocks;
-  scheduleAutosave();
-  renderBlocks();
-  haptic("medium");
-  showToast(`Оглавление обновлено (${count})`);
+  pushUndoSnapshot(); state.activeArticle.blocks = blocks; scheduleAutosave(); renderBlocks(); haptic("medium"); showToast(`Оглавление обновлено (${count})`);
 }
 
-/* --- Библиотека шаблонов и сниппетов --- */
-
-async function openTemplatesModal(initialTab = null) {
-  closeEmojiPicker();
-  if (initialTab) state.templatesTab = initialTab;
+async function openTemplatesModal(tab = null) {
+  closeEmojiPicker(); if (tab) state.templatesTab = tab;
   els.templatesSaveBar.classList.toggle("hidden", !state.activeArticle);
   syncSegmented(els.templatesTabGroup, "libTab", state.templatesTab);
-  els.templatesModal.classList.remove("hidden");
-  syncBodyModalState();
+  els.templatesModal.classList.remove("hidden"); syncBodyModalState();
   try { state.snippets = (await api.listSnippets()).items || []; } catch (e) { showToast(e.message, true); }
   renderTemplatesList();
 }
-
 function closeTemplatesModal() { els.templatesModal.classList.add("hidden"); syncBodyModalState(); }
 
 function renderTemplatesList() {
-  const box = els.templatesListContainer;
-  box.innerHTML = "";
-  const tab = state.templatesTab;
-
-  if (tab === "builtin") {
+  const box = els.templatesListContainer; box.innerHTML = "";
+  if (state.templatesTab === "builtin") {
     for (const tpl of BUILTIN_TEMPLATES) {
       const card = document.createElement("div"); card.className = "template-card";
       const h = document.createElement("h3"); h.className = "template-card__title"; h.textContent = tpl.title;
       const d = document.createElement("p"); d.className = "template-card__desc"; d.textContent = tpl.description;
       const m = document.createElement("span"); m.className = "template-card__meta"; m.textContent = `Блоков: ${tpl.blocks.length}`;
-      const acts = document.createElement("div"); acts.className = "template-card__actions";
-      acts.appendChild(makeBtn("Создать статью", "btn btn--primary btn--sm", () => {
-        closeTemplatesModal();
-        createArticleWithPayload(tpl.title, JSON.parse(JSON.stringify(tpl.blocks)));
-      }));
-      if (state.activeArticle) {
-        acts.appendChild(makeBtn("Добавить в текущую", "btn btn--secondary btn--sm", () => {
-          pushUndoSnapshot();
-          state.activeArticle.blocks.push(...JSON.parse(JSON.stringify(tpl.blocks)));
-          scheduleAutosave(); renderBlocks(); closeTemplatesModal(); switchView("editor");
-          showToast("Блоки шаблона добавлены");
-        }));
-      }
-      card.append(h, d, m, acts);
-      box.appendChild(card);
+      const a = document.createElement("div"); a.className = "template-card__actions";
+      a.appendChild(makeBtn("Создать статью", "btn btn--primary btn--sm", () => { closeTemplatesModal(); createArticleWithPayload(tpl.title, JSON.parse(JSON.stringify(tpl.blocks))); }));
+      if (state.activeArticle) a.appendChild(makeBtn("Добавить в текущую", "btn btn--secondary btn--sm", () => { pushUndoSnapshot(); state.activeArticle.blocks.push(...JSON.parse(JSON.stringify(tpl.blocks))); scheduleAutosave(); renderBlocks(); closeTemplatesModal(); switchView("editor"); showToast("Шаблон добавлен"); }));
+      card.append(h, d, m, a); box.appendChild(card);
     }
     return;
   }
-
-  const kind = tab === "templates" ? "template" : "snippet";
+  const kind = state.templatesTab === "templates" ? "template" : "snippet";
   const items = state.snippets.filter((s) => s.kind === kind);
   if (!items.length) {
-    const p = document.createElement("p");
-    p.className = "section-hint";
-    p.style.gridColumn = "1 / -1";
-    p.textContent = kind === "template"
-      ? "Личных шаблонов пока нет. Откройте статью и нажмите «Сохранить статью как шаблон»."
-      : "Сниппетов пока нет. Нажмите ⊞ на любом блоке в редакторе, чтобы сохранить его для повторного использования.";
-    box.appendChild(p);
-    return;
+    const p = document.createElement("p"); p.className = "section-hint"; p.style.gridColumn = "1 / -1";
+    p.textContent = kind === "template" ? "Личных шаблонов пока нет." : "Сниппетов пока нет. Нажмите ⊞ на любом блоке, чтобы сохранить его.";
+    box.appendChild(p); return;
   }
-
   for (const item of items) {
     const card = document.createElement("div"); card.className = "template-card";
     const h = document.createElement("h3"); h.className = "template-card__title"; h.textContent = item.title;
     const d = document.createElement("p"); d.className = "template-card__desc"; d.textContent = item.description || "Без описания";
     const m = document.createElement("span"); m.className = "template-card__meta"; m.textContent = `Блоков: ${item.blocks_count} · ${fmtDate(item.updated_at)}`;
-    const acts = document.createElement("div"); acts.className = "template-card__actions";
-
-    if (kind === "template") {
-      acts.appendChild(makeBtn("Создать статью", "btn btn--primary btn--sm", async () => {
-        try {
-          const res = await api.createArticleFromSnippet(item.id);
-          closeTemplatesModal();
-          await openArticle(res.article.id);
-          showToast("Создано из шаблона");
-        } catch (e) { showToast(e.message, true); }
-      }));
-    } else if (state.activeArticle) {
-      acts.appendChild(makeBtn("Вставить", "btn btn--primary btn--sm", () => {
-        pushUndoSnapshot();
-        const tagged = item.blocks.map((b) => ({ ...JSON.parse(JSON.stringify(b)), snippet_id: item.id }));
-        state.activeArticle.blocks.push(...tagged);
-        scheduleAutosave(); renderBlocks(); closeTemplatesModal(); switchView("editor");
-        showToast("Сниппет вставлен");
-      }));
-    }
-
-    if (kind === "snippet") {
-      acts.appendChild(makeBtn("Изменить", "btn btn--secondary btn--sm", () => openSnippetEditModal(item)));
-    }
-    acts.appendChild(makeBtn("Удалить", "btn btn--danger btn--sm", async () => {
-      if (!confirm(`Удалить «${item.title}»?`)) return;
-      try {
-        await api.deleteSnippet(item.id);
-        state.snippets = state.snippets.filter((x) => x.id !== item.id);
-        renderTemplatesList();
-        showToast("Удалено");
-      } catch (e) { showToast(e.message, true); }
-    }));
-
-    card.append(h, d, m, acts);
-    box.appendChild(card);
+    const a = document.createElement("div"); a.className = "template-card__actions";
+    if (kind === "template") a.appendChild(makeBtn("Создать статью", "btn btn--primary btn--sm", async () => { try { const r = await api.createArticleFromSnippet(item.id); closeTemplatesModal(); await openArticle(r.article.id); showToast("Создано из шаблона"); } catch (e) { showToast(e.message, true); } }));
+    else if (state.activeArticle) a.appendChild(makeBtn("Вставить", "btn btn--primary btn--sm", () => { pushUndoSnapshot(); state.activeArticle.blocks.push(...item.blocks.map((b) => ({ ...JSON.parse(JSON.stringify(b)), snippet_id: item.id }))); scheduleAutosave(); renderBlocks(); closeTemplatesModal(); switchView("editor"); showToast("Сниппет вставлен"); }));
+    if (kind === "snippet") a.appendChild(makeBtn("Изменить", "btn btn--secondary btn--sm", () => openSnippetEditModal(item)));
+    a.appendChild(makeBtn("Удалить", "btn btn--danger btn--sm", async () => { if (!confirm(`Удалить «${item.title}»?`)) return; try { await api.deleteSnippet(item.id); state.snippets = state.snippets.filter((x) => x.id !== item.id); renderTemplatesList(); showToast("Удалено"); } catch (e) { showToast(e.message, true); } }));
+    card.append(h, d, m, a); box.appendChild(card);
   }
 }
 
 function openSnippetEditModal(item) {
-  state.editingSnippet = item;
-  els.snippetEditTitle.value = item.title;
-  els.snippetEditDesc.value = item.description || "";
-  els.snippetEditPropagate.checked = true;
-  const first = item.blocks?.[0];
-  const editableText = item.blocks?.length === 1 && first && typeof first.text === "string";
-  els.snippetEditTextWrap.classList.toggle("hidden", !editableText);
-  els.snippetEditNote.classList.toggle("hidden", editableText);
-  if (editableText) {
-    els.snippetEditText.value = first.text;
-  } else {
-    els.snippetEditNote.textContent = "Этот сниппет содержит сложный или составной блок — здесь можно обновить название/описание и разослать текущие блоки во все статьи.";
-  }
-  els.snippetEditModal.classList.remove("hidden");
-  syncBodyModalState();
+  state.editingSnippet = item; els.snippetEditTitle.value = item.title; els.snippetEditDesc.value = item.description || ""; els.snippetEditPropagate.checked = true;
+  const first = item.blocks?.[0]; const ok = item.blocks?.length === 1 && first && typeof first.text === "string";
+  els.snippetEditTextWrap.classList.toggle("hidden", !ok); els.snippetEditNote.classList.toggle("hidden", ok);
+  if (ok) els.snippetEditText.value = first.text; else els.snippetEditNote.textContent = "Сложный блок: можно обновить название/описание и разослать текущие блоки во все статьи.";
+  els.snippetEditModal.classList.remove("hidden"); syncBodyModalState();
 }
+function closeSnippetEditModal() { state.editingSnippet = null; els.snippetEditModal.classList.add("hidden"); syncBodyModalState(); }
 
-function closeSnippetEditModal() {
-  state.editingSnippet = null;
-  els.snippetEditModal.classList.add("hidden");
-  syncBodyModalState();
-}
-
-async function saveSnippetAsFromBlock(block) {
-  const defaultTitle = `${getBlockLabel(block.type)} — сниппет`;
-  const title = prompt("Название сниппета (подвал, дисклеймер, контакты):", defaultTitle);
+async function saveSnippetFromBlock(block) {
+  const title = prompt("Название сниппета:", `${getBlockLabel(block.type)} — сниппет`);
   if (!title || !title.trim()) return;
   try {
-    const res = await api.createSnippet({
-      kind: "snippet",
-      title: title.trim(),
-      description: `Сохранено из блока «${getBlockLabel(block.type)}»`,
-      blocks: [JSON.parse(JSON.stringify(block))],
-    });
-    // Привязываем текущий блок к созданному сниппету для будущего массового обновления
-    block.snippet_id = res.item.id;
-    scheduleAutosave();
-    state.snippets.unshift(res.item);
-    showToast("Сниппет сохранён");
+    const res = await api.createSnippet({ kind: "snippet", title: title.trim(), description: `Из блока «${getBlockLabel(block.type)}»`, blocks: [JSON.parse(JSON.stringify(block))] });
+    block.snippet_id = res.item.id; scheduleAutosave(); state.snippets.unshift(res.item); showToast("Сниппет сохранён");
   } catch (e) { showToast(e.message, true); }
 }
 
-/* --- Модалки версий и импорта --- */
-
 async function openRevisionsModal() {
   if (!state.activeArticle) return;
-  closeEmojiPicker();
-  els.revisionsModal.classList.remove("hidden");
-  syncBodyModalState();
-  els.revisionsList.innerHTML = "";
+  closeEmojiPicker(); els.revisionsModal.classList.remove("hidden"); syncBodyModalState(); els.revisionsList.innerHTML = "";
   try {
     const res = await api.listRevisions(state.activeArticle.id);
-    if (!res.items.length) {
-      const p = document.createElement("p"); p.className = "section-hint"; p.style.padding = "12px 0";
-      p.textContent = "Снимков пока нет. Нажмите «Сохранить снимок» или опубликуйте статью.";
-      els.revisionsList.appendChild(p);
-      return;
-    }
+    if (!res.items.length) { const p = document.createElement("p"); p.className = "section-hint"; p.style.padding = "12px 0"; p.textContent = "Снимков пока нет."; els.revisionsList.appendChild(p); return; }
     for (const rev of res.items) {
       const row = document.createElement("div"); row.className = "list-row";
       const main = document.createElement("div"); main.className = "list-row__main";
       const t = document.createElement("span"); t.className = "list-row__title"; t.textContent = rev.title;
-      const m = document.createElement("span"); m.className = "list-row__meta";
-      m.textContent = `${REV_REASONS[rev.reason] || rev.reason} · Блоков: ${rev.blocks_count} · ${fmtDate(rev.created_at)}`;
+      const m = document.createElement("span"); m.className = "list-row__meta"; m.textContent = `${REV_REASONS[rev.reason] || rev.reason} · Блоков: ${rev.blocks_count} · ${fmtDate(rev.created_at)}`;
       main.append(t, m);
       row.append(main, makeBtn("Восстановить", "btn btn--secondary btn--sm", async () => {
-        if (!confirm("Восстановить эту версию? Текущее состояние сохранится отдельным снимком.")) return;
+        if (!confirm("Восстановить эту версию?")) return;
         try {
-          const restored = await api.restoreRevision(state.activeArticle.id, rev.id);
-          closeRevisionsModal();
-          state.activeArticle = restored.article;
-          state.editVersion = 0; state.savedVersion = 0; state.dirty = false;
-          clearOfflineDraft(state.activeArticle.id);
-          els.articleTitle.value = state.activeArticle.title;
-          renderBlocks(); updateUsagePill(); showToast("Версия восстановлена");
+          const r = await api.restoreRevision(state.activeArticle.id, rev.id);
+          closeRevisionsModal(); state.activeArticle = r.article; state.editVersion = 0; state.savedVersion = 0; state.dirty = false;
+          clearOfflineDraft(state.activeArticle.id); els.articleTitle.value = state.activeArticle.title; renderBlocks(); updateUsagePill(); showToast("Версия восстановлена");
         } catch (e) { showToast(e.message, true); }
       }));
       els.revisionsList.appendChild(row);
     }
   } catch (e) { showToast(e.message, true); }
 }
-
 function closeRevisionsModal() { els.revisionsModal.classList.add("hidden"); syncBodyModalState(); }
 
 function openImportModal(target = "new") {
-  closeEmojiPicker();
-  state.importTarget = target === "current" && state.activeArticle ? "current" : "new";
-  state.importFormat = "auto"; state.importMode = "append";
-  const cur = state.importTarget === "current";
+  closeEmojiPicker(); state.importTarget = target === "current" && state.activeArticle ? "current" : "new";
+  state.importFormat = "auto"; state.importMode = "append"; const cur = state.importTarget === "current";
   els.importModalTitle.textContent = cur ? "Импорт в текущую статью" : "Импорт новой статьи";
-  els.importModeGroupWrap.classList.toggle("hidden", !cur);
-  els.importTitleWrap.classList.toggle("hidden", cur);
-  els.importTitleInput.value = ""; els.importTextarea.value = "";
-  els.importError.classList.add("hidden");
-  syncSegmented(els.importFormatGroup, "format", "auto");
-  syncSegmented(els.importModeGroup, "mode", "append");
-  els.importModal.classList.remove("hidden");
-  syncBodyModalState();
-  setTimeout(() => els.importTextarea.focus(), 40);
+  els.importModeGroupWrap.classList.toggle("hidden", !cur); els.importTitleWrap.classList.toggle("hidden", cur);
+  els.importTitleInput.value = ""; els.importTextarea.value = ""; els.importError.classList.add("hidden");
+  syncSegmented(els.importFormatGroup, "format", "auto"); syncSegmented(els.importModeGroup, "mode", "append");
+  els.importModal.classList.remove("hidden"); syncBodyModalState(); setTimeout(() => els.importTextarea.focus(), 40);
 }
-
 function closeImportModal() { els.importModal.classList.add("hidden"); syncBodyModalState(); }
 
 async function submitImport() {
   const raw = els.importTextarea.value.trim();
   if (!raw) { els.importError.textContent = "Вставьте текст с разметкой или выберите файл."; els.importError.classList.remove("hidden"); return; }
-  els.importError.classList.add("hidden");
-  els.btnSubmitImport.disabled = true;
+  els.importError.classList.add("hidden"); els.btnSubmitImport.disabled = true;
   try {
     if (state.importTarget === "current" && state.activeArticle) {
       if (!(await saveActiveArticle({ silent: true }))) return;
       pushUndoSnapshot();
-      const res = await api.importIntoArticle(state.activeArticle.id, { text: raw, format: state.importFormat, mode: state.importMode });
-      state.activeArticle = res.article;
-      state.editVersion = 0; state.savedVersion = 0; state.dirty = false;
-      clearOfflineDraft(state.activeArticle.id);
-      renderBlocks(); updateUsagePill(); setStatus("Сохранено"); closeImportModal(); switchView("editor");
-      showToast(`Импортировано блоков: ${res.imported_count} (${res.detected_format})`);
+      const r = await api.importIntoArticle(state.activeArticle.id, { text: raw, format: state.importFormat, mode: state.importMode });
+      state.activeArticle = r.article; state.editVersion = 0; state.savedVersion = 0; state.dirty = false;
+      clearOfflineDraft(state.activeArticle.id); renderBlocks(); updateUsagePill(); setStatus("Сохранено"); closeImportModal(); switchView("editor");
+      showToast(`Импортировано блоков: ${r.imported_count} (${r.detected_format})`);
     } else {
-      const res = await api.importNewArticle({ text: raw, format: state.importFormat, title: els.importTitleInput.value.trim() });
-      closeImportModal(); await openArticle(res.article.id);
-      showToast(`Импортировано блоков: ${res.imported_count} (${res.detected_format})`);
+      const r = await api.importNewArticle({ text: raw, format: state.importFormat, title: els.importTitleInput.value.trim() });
+      closeImportModal(); await openArticle(r.article.id);
+      showToast(`Импортировано блоков: ${r.imported_count} (${r.detected_format})`);
     }
   } catch (e) { els.importError.textContent = e.message; els.importError.classList.remove("hidden"); }
   finally { els.btnSubmitImport.disabled = false; }
 }
 
 /* --- Фабрики контролов --- */
-
-function makeBtn(label, className, onClick) {
-  const b = document.createElement("button");
-  b.type = "button"; b.className = className; b.textContent = label;
-  b.addEventListener("click", onClick);
-  return b;
-}
-function makeField(lbl, el) {
-  const w = document.createElement("div");
-  const l = document.createElement("label"); l.className = "field__label"; l.textContent = lbl;
-  w.append(l, el); return w;
-}
+function makeBtn(label, className, onClick) { const b = document.createElement("button"); b.type = "button"; b.className = className; b.textContent = label; b.addEventListener("click", onClick); return b; }
+function makeField(lbl, el) { const w = document.createElement("div"); const l = document.createElement("label"); l.className = "field__label"; l.textContent = lbl; w.append(l, el); return w; }
 function makeInput(val, ph, onInput, type = "text") {
-  const i = document.createElement("input");
-  i.type = type; i.className = "input"; i.value = val ?? ""; i.placeholder = ph;
+  const i = document.createElement("input"); i.type = type; i.className = "input"; i.value = val ?? ""; i.placeholder = ph;
   const sync = () => { onInput(type === "number" ? Number(i.value) : i.value); scheduleAutosave(); };
-  i.addEventListener("input", sync); i.addEventListener("change", sync);
-  return i;
+  i.addEventListener("input", sync); i.addEventListener("change", sync); return i;
 }
 function makePlainTextarea(val, ph, onInput, { isCode = false } = {}) {
-  const ta = document.createElement("textarea");
-  ta.className = `textarea${isCode ? " textarea--code" : ""}`; ta.value = val ?? ""; ta.placeholder = ph;
+  const ta = document.createElement("textarea"); ta.className = `textarea${isCode ? " textarea--code" : ""}`; ta.value = val ?? ""; ta.placeholder = ph;
   const sync = () => { onInput(ta.value); scheduleAutosave(); };
-  ta.addEventListener("input", sync); ta.addEventListener("change", sync);
-  return ta;
+  ta.addEventListener("input", sync); ta.addEventListener("change", sync); return ta;
 }
-const makeFormattedField = (val, ph, onInput, { singleLine = false } = {}) =>
-  makeRichEditor(val, ph, (html) => { onInput(html); scheduleAutosave(); }, { singleLine });
-
+const makeFormattedField = (val, ph, onInput, { singleLine = false } = {}) => makeRichEditor(val, ph, (h) => { onInput(h); scheduleAutosave(); }, { singleLine });
 function makeSelect(options, cur, onChange) {
-  const sel = document.createElement("select"); sel.className = "input";
-  for (const opt of options) {
-    const o = document.createElement("option"); o.value = opt.value; o.textContent = opt.label;
-    if (String(opt.value) === String(cur)) o.selected = true;
-    sel.appendChild(o);
-  }
-  sel.addEventListener("change", () => { onChange(sel.value); scheduleAutosave(); });
-  return sel;
+  const s = document.createElement("select"); s.className = "input";
+  for (const opt of options) { const o = document.createElement("option"); o.value = opt.value; o.textContent = opt.label; if (String(opt.value) === String(cur)) o.selected = true; s.appendChild(o); }
+  s.addEventListener("change", () => { onChange(s.value); scheduleAutosave(); }); return s;
 }
 function makeMediaPicker(kind, curId, onPick) {
   const opts = [{ value: "", label: "Не выбрано" }];
@@ -823,92 +549,58 @@ function makeInlineMediaUpload(kind, onUploaded) {
   const s = document.createElement("span"); s.textContent = MEDIA_LABELS[kind] || "Загрузить файл";
   const inp = document.createElement("input"); inp.type = "file"; inp.hidden = true; inp.accept = MEDIA_ACCEPT[kind] || "";
   inp.addEventListener("change", async () => {
-    const f = inp.files?.[0]; if (!f) return;
-    const prev = s.textContent; l.classList.add("is-loading"); s.textContent = "Загрузка…";
-    try { const res = await uploadOptimizedFile(f); state.media.unshift(res.item); pushUndoSnapshot(); onUploaded(res.item); scheduleAutosave(); renderBlocks(); showToast("Файл загружен"); }
-    catch (e) { showToast(e.message, true); }
-    finally { l.classList.remove("is-loading"); s.textContent = prev; inp.value = ""; }
+    const f = inp.files?.[0]; if (!f) return; const prev = s.textContent; l.classList.add("is-loading"); s.textContent = "Загрузка…";
+    try { const r = await uploadOptimizedFile(f); state.media.unshift(r.item); pushUndoSnapshot(); onUploaded(r.item); scheduleAutosave(); renderBlocks(); showToast("Файл загружен"); }
+    catch (e) { showToast(e.message, true); } finally { l.classList.remove("is-loading"); s.textContent = prev; inp.value = ""; }
   });
   l.append(s, inp); w.appendChild(l); return w;
 }
 function maybePhotoThumb(mediaId, url, alt) {
   const asset = mediaId ? state.media.find((m) => m.id === mediaId) : null;
-  const cu = String(url || "").trim();
-  const src = asset?.preview_url || (/^https?:\/\//.test(cu) ? cu : "");
-  if (!src) return null;
-  const img = document.createElement("img"); img.className = "block-media-thumb"; img.src = src; img.alt = alt || "Превью";
-  return img;
+  const cu = String(url || "").trim(); const src = asset?.preview_url || (/^https?:\/\//.test(cu) ? cu : "");
+  if (!src) return null; const img = document.createElement("img"); img.className = "block-media-thumb"; img.src = src; img.alt = alt || "Превью"; return img;
 }
 
 /* --- Редактор блоков --- */
-
 function renderBlockBody(block, bodyEl) {
   const t = block.type;
   if (t === "heading") {
-    const row = document.createElement("div"); row.className = "row-2";
-    row.append(makeField("Уровень", makeSelect([1, 2, 3, 4, 5, 6].map((l) => ({ value: l, label: `H${l}` })), block.level || 2, (v) => (block.level = Number(v)))), makeField("Якорь", makeInput(block.anchor, "intro", (v) => (block.anchor = v))));
-    bodyEl.append(row, makeFormattedField(block.text, "Текст заголовка", (v) => (block.text = v), { singleLine: true }));
-    return;
+    const r = document.createElement("div"); r.className = "row-2";
+    r.append(makeField("Уровень", makeSelect([1, 2, 3, 4, 5, 6].map((l) => ({ value: l, label: `H${l}` })), block.level || 2, (v) => (block.level = Number(v)))), makeField("Якорь", makeInput(block.anchor, "intro", (v) => (block.anchor = v))));
+    bodyEl.append(r, makeFormattedField(block.text, "Текст заголовка", (v) => (block.text = v), { singleLine: true })); return;
   }
   if (t === "paragraph") { bodyEl.append(makeFormattedField(block.text, "Текст абзаца", (v) => (block.text = v))); return; }
-  if (t === "blockquote" || t === "expandable_blockquote" || t === "pullquote") {
-    bodyEl.append(makeFormattedField(block.text, "Текст цитаты", (v) => (block.text = v)), makeField("Автор или источник", makeFormattedField(block.credit, "Необязательно", (v) => (block.credit = v), { singleLine: true })));
-    return;
-  }
+  if (t === "blockquote" || t === "expandable_blockquote" || t === "pullquote") { bodyEl.append(makeFormattedField(block.text, "Текст цитаты", (v) => (block.text = v)), makeField("Автор или источник", makeFormattedField(block.credit, "Необязательно", (v) => (block.credit = v), { singleLine: true }))); return; }
   if (t === "details") {
-    const lbl = document.createElement("label"); lbl.className = "check-option";
-    const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = Boolean(block.is_open);
-    cb.addEventListener("change", () => { block.is_open = cb.checked; scheduleAutosave(); });
-    lbl.append(cb, "Открыт по умолчанию");
-    bodyEl.append(makeField("Заголовок спойлера", makeFormattedField(block.summary, "Подробности", (v) => (block.summary = v), { singleLine: true })), makeFormattedField(block.text, "Скрытый текст", (v) => (block.text = v)), lbl);
-    return;
+    const l = document.createElement("label"); l.className = "check-option"; const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = Boolean(block.is_open); cb.addEventListener("change", () => { block.is_open = cb.checked; scheduleAutosave(); }); l.append(cb, "Открыт по умолчанию");
+    bodyEl.append(makeField("Заголовок спойлера", makeFormattedField(block.summary, "Подробности", (v) => (block.summary = v), { singleLine: true })), makeFormattedField(block.text, "Скрытый текст", (v) => (block.text = v)), l); return;
   }
   if (t === "bullet_list" || t === "ordered_list" || t === "checklist") {
     if (t === "ordered_list") {
-      const row = document.createElement("div"); row.className = "row-2";
-      row.append(makeField("Начать с", makeInput(block.start || 1, "1", (v) => (block.start = v || 1), "number")), makeField("Нумерация", makeSelect([{ value: "1", label: "1, 2, 3" }, { value: "a", label: "a, b, c" }, { value: "A", label: "A, B, C" }, { value: "i", label: "i, ii, iii" }, { value: "I", label: "I, II, III" }], block.list_type || "1", (v) => (block.list_type = v))));
-      bodyEl.appendChild(row);
+      const r = document.createElement("div"); r.className = "row-2";
+      r.append(makeField("Начать с", makeInput(block.start || 1, "1", (v) => (block.start = v || 1), "number")), makeField("Нумерация", makeSelect([{ value: "1", label: "1, 2, 3" }, { value: "a", label: "a, b, c" }, { value: "A", label: "A, B, C" }, { value: "i", label: "i, ii, iii" }, { value: "I", label: "I, II, III" }], block.list_type || "1", (v) => (block.list_type = v))));
+      bodyEl.appendChild(r);
     }
     block.items = Array.isArray(block.items) ? block.items : [];
     block.items.forEach((item, idx) => {
-      const row = document.createElement("div"); row.className = t === "checklist" ? "item-row" : "item-row item-row--simple";
-      if (t === "checklist") {
-        const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = Boolean(item.checked);
-        cb.addEventListener("change", () => { block.items[idx].checked = cb.checked; scheduleAutosave(); });
-        row.appendChild(cb);
-      }
-      row.append(makeFormattedField(t === "checklist" ? item.text : item, `Пункт ${idx + 1}`, (v) => { if (t === "checklist") block.items[idx].text = v; else block.items[idx] = v; }, { singleLine: true }), makeBtn("✕", "icon-btn icon-btn--danger", () => { pushUndoSnapshot(); block.items.splice(idx, 1); scheduleAutosave(); renderBlocks(); }));
-      bodyEl.appendChild(row);
+      const r = document.createElement("div"); r.className = t === "checklist" ? "item-row" : "item-row item-row--simple";
+      if (t === "checklist") { const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = Boolean(item.checked); cb.addEventListener("change", () => { block.items[idx].checked = cb.checked; scheduleAutosave(); }); r.appendChild(cb); }
+      r.append(makeFormattedField(t === "checklist" ? item.text : item, `Пункт ${idx + 1}`, (v) => { if (t === "checklist") block.items[idx].text = v; else block.items[idx] = v; }, { singleLine: true }), makeBtn("✕", "icon-btn icon-btn--danger", () => { pushUndoSnapshot(); block.items.splice(idx, 1); scheduleAutosave(); renderBlocks(); }));
+      bodyEl.appendChild(r);
     });
-    bodyEl.appendChild(makeBtn("Добавить пункт", "btn btn--secondary btn--sm", () => { pushUndoSnapshot(); block.items.push(t === "checklist" ? { text: "", checked: false } : ""); scheduleAutosave(); renderBlocks(); }));
-    return;
+    bodyEl.appendChild(makeBtn("Добавить пункт", "btn btn--secondary btn--sm", () => { pushUndoSnapshot(); block.items.push(t === "checklist" ? { text: "", checked: false } : ""); scheduleAutosave(); renderBlocks(); })); return;
   }
-  if (t === "code") {
-    bodyEl.append(makeField("Язык", makeSelect(CODE_LANGUAGES.map((l) => ({ value: l, label: l || "Без подсветки" })), block.language || "", (v) => (block.language = v))), makePlainTextarea(block.code, "Вставьте код", (v) => (block.code = v), { isCode: true }));
-    return;
-  }
+  if (t === "code") { bodyEl.append(makeField("Язык", makeSelect(CODE_LANGUAGES.map((l) => ({ value: l, label: l || "Без подсветки" })), block.language || "", (v) => (block.language = v))), makePlainTextarea(block.code, "Вставьте код", (v) => (block.code = v), { isCode: true })); return; }
   if (t === "math") { bodyEl.append(makeField("Формула LaTeX", makePlainTextarea(block.expression, "\\int_0^1 x^2 dx", (v) => (block.expression = v), { isCode: true }))); return; }
   if (t === "table") {
     block.rows = Array.isArray(block.rows) && block.rows.length ? block.rows : [["Колонка 1", "Колонка 2"]];
     bodyEl.appendChild(makeField("Подпись таблицы", makeFormattedField(block.caption, "Необязательно", (v) => (block.caption = v), { singleLine: true })));
-    const toggles = document.createElement("div"); toggles.className = "options-row";
+    const tgRow = document.createElement("div"); tgRow.className = "options-row";
     [["has_header", "Заголовки"], ["bordered", "Рамки"], ["striped", "Чередование строк"], ["compact", "Компактная"]].forEach(([k, lt]) => {
-      const l = document.createElement("label"); l.className = "check-option";
-      const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = Boolean(block[k]);
-      cb.addEventListener("change", () => { block[k] = cb.checked; scheduleAutosave(); });
-      l.append(cb, lt); toggles.appendChild(l);
+      const l = document.createElement("label"); l.className = "check-option"; const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = Boolean(block[k]); cb.addEventListener("change", () => { block[k] = cb.checked; scheduleAutosave(); }); l.append(cb, lt); tgRow.appendChild(l);
     });
-    const wrap = document.createElement("div"); wrap.className = "table-editor";
-    const tbl = document.createElement("table");
-    block.rows.forEach((r, ri) => {
-      const tr = document.createElement("tr");
-      r.forEach((cv, ci) => {
-        const td = document.createElement("td");
-        td.appendChild(makeFormattedField(cv, ri === 0 && block.has_header ? "Заголовок" : "Ячейка", (v) => { block.rows[ri][ci] = v; }, { singleLine: true }));
-        tr.appendChild(td);
-      });
-      tbl.appendChild(tr);
-    });
+    const wrap = document.createElement("div"); wrap.className = "table-editor"; const tbl = document.createElement("table");
+    block.rows.forEach((r, ri) => { const tr = document.createElement("tr"); r.forEach((cv, ci) => { const td = document.createElement("td"); td.appendChild(makeFormattedField(cv, ri === 0 && block.has_header ? "Заголовок" : "Ячейка", (v) => { block.rows[ri][ci] = v; }, { singleLine: true })); tr.appendChild(td); }); tbl.appendChild(tr); });
     wrap.appendChild(tbl);
     const c = document.createElement("div"); c.className = "block-media-actions";
     c.append(
@@ -917,8 +609,7 @@ function renderBlockBody(block, bodyEl) {
       makeBtn("Убрать строку", "btn btn--ghost btn--sm", () => { if (block.rows.length > 1) { pushUndoSnapshot(); block.rows.pop(); scheduleAutosave(); renderBlocks(); } }),
       makeBtn("Убрать столбец", "btn btn--ghost btn--sm", () => { if ((block.rows[0]?.length || 0) > 1) { pushUndoSnapshot(); block.rows.forEach((r) => r.pop()); scheduleAutosave(); renderBlocks(); } })
     );
-    bodyEl.append(toggles, wrap, c);
-    return;
+    bodyEl.append(tgRow, wrap, c); return;
   }
   if (["photo", "video", "audio", "document"].includes(t)) {
     bodyEl.appendChild(makeInlineMediaUpload(t, (u) => { block.media_id = u.id; block.url = ""; }));
@@ -929,67 +620,44 @@ function renderBlockBody(block, bodyEl) {
       makeField("Подпись", makeFormattedField(block.caption, "Необязательно", (v) => (block.caption = v), { singleLine: true })),
       makeField("Источник или автор", makeFormattedField(block.credit, "Необязательно", (v) => (block.credit = v), { singleLine: true }))
     );
-    if (t === "photo" || t === "video") {
-      const l = document.createElement("label"); l.className = "check-option";
-      const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = Boolean(block.spoiler);
-      cb.addEventListener("change", () => { block.spoiler = cb.checked; scheduleAutosave(); });
-      l.append(cb, "Скрыть под спойлером"); bodyEl.appendChild(l);
-    }
+    if (t === "photo" || t === "video") { const l = document.createElement("label"); l.className = "check-option"; const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = Boolean(block.spoiler); cb.addEventListener("change", () => { block.spoiler = cb.checked; scheduleAutosave(); }); l.append(cb, "Скрыть под спойлером"); bodyEl.appendChild(l); }
     return;
   }
   if (t === "collage" || t === "slideshow") {
     block.items = Array.isArray(block.items) ? block.items : [];
     block.items.forEach((item, idx) => {
-      const sub = document.createElement("div"); sub.className = "sub-block";
-      const kind = item.kind || "photo";
+      const sub = document.createElement("div"); sub.className = "sub-block"; const kind = item.kind || "photo";
       const allowed = t === "slideshow" ? ["photo", "video"] : ["photo", "video", "audio", "document"];
-      const row = document.createElement("div"); row.className = "row-2";
-      row.append(makeField("Тип", makeSelect(allowed.map((k) => ({ value: k, label: k })), kind, (v) => { item.kind = v; item.media_id = ""; renderBlocks(); })), makeField("Медиатека", makeMediaPicker(kind, item.media_id, (v) => { item.media_id = v; if (v) item.url = ""; renderBlocks(); })));
+      const r = document.createElement("div"); r.className = "row-2";
+      r.append(makeField("Тип", makeSelect(allowed.map((k) => ({ value: k, label: k })), kind, (v) => { item.kind = v; item.media_id = ""; renderBlocks(); })), makeField("Медиатека", makeMediaPicker(kind, item.media_id, (v) => { item.media_id = v; if (v) item.url = ""; renderBlocks(); })));
       sub.appendChild(makeInlineMediaUpload(kind, (u) => { item.media_id = u.id; item.url = ""; }));
       if (kind === "photo") { const th = maybePhotoThumb(item.media_id, item.url, block.caption); if (th) sub.appendChild(th); }
-      sub.append(row, makeField("Внешний HTTPS URL", makeInput(item.url, "https://...", (v) => { item.url = v; if (v.trim()) item.media_id = ""; })), makeBtn("Убрать элемент", "btn btn--danger btn--sm", () => { pushUndoSnapshot(); block.items.splice(idx, 1); scheduleAutosave(); renderBlocks(); }));
+      sub.append(r, makeField("Внешний HTTPS URL", makeInput(item.url, "https://...", (v) => { item.url = v; if (v.trim()) item.media_id = ""; })), makeBtn("Убрать элемент", "btn btn--danger btn--sm", () => { pushUndoSnapshot(); block.items.splice(idx, 1); scheduleAutosave(); renderBlocks(); }));
       bodyEl.appendChild(sub);
     });
-    bodyEl.append(makeBtn("Добавить медиа", "btn btn--secondary btn--sm", () => { pushUndoSnapshot(); block.items.push({ kind: "photo", media_id: "", url: "", spoiler: false }); scheduleAutosave(); renderBlocks(); }), makeField("Общая подпись", makeFormattedField(block.caption, "Необязательно", (v) => (block.caption = v), { singleLine: true })), makeField("Автор", makeFormattedField(block.credit, "Необязательно", (v) => (block.credit = v), { singleLine: true })));
-    return;
+    bodyEl.append(makeBtn("Добавить медиа", "btn btn--secondary btn--sm", () => { pushUndoSnapshot(); block.items.push({ kind: "photo", media_id: "", url: "", spoiler: false }); scheduleAutosave(); renderBlocks(); }), makeField("Общая подпись", makeFormattedField(block.caption, "Необязательно", (v) => (block.caption = v), { singleLine: true })), makeField("Автор", makeFormattedField(block.credit, "Необязательно", (v) => (block.credit = v), { singleLine: true }))); return;
   }
-  if (t === "map") {
-    const row = document.createElement("div"); row.className = "row-3";
-    row.append(makeField("Широта", makeInput(block.lat, "43.2389", (v) => (block.lat = v), "number")), makeField("Долгота", makeInput(block.long, "76.8897", (v) => (block.long = v), "number")), makeField("Масштаб", makeInput(block.zoom, "14", (v) => (block.zoom = v), "number")));
-    bodyEl.appendChild(row); return;
-  }
+  if (t === "map") { const r = document.createElement("div"); r.className = "row-3"; r.append(makeField("Широта", makeInput(block.lat, "43.2389", (v) => (block.lat = v), "number")), makeField("Долгота", makeInput(block.long, "76.8897", (v) => (block.long = v), "number")), makeField("Масштаб", makeInput(block.zoom, "14", (v) => (block.zoom = v), "number"))); bodyEl.appendChild(r); return; }
   if (t === "buttons") {
     bodyEl.appendChild(makeField("Выравнивание", makeSelect([{ value: "left", label: "По левому краю" }, { value: "center", label: "По центру" }, { value: "right", label: "По правому краю" }], block.align || "center", (v) => (block.align = v))));
     block.buttons = Array.isArray(block.buttons) ? block.buttons : [];
     block.buttons.forEach((bc, idx) => {
-      const box = document.createElement("div"); box.className = "sub-block";
-      const row = document.createElement("div"); row.className = "row-2";
-      row.append(makeField("Действие", makeSelect([{ value: "url", label: "Открыть ссылку" }, { value: "copy_text", label: "Скопировать текст" }, { value: "web_app", label: "Mini App (только ЛС)" }, { value: "switch_inline_query", label: "Inline-запрос" }], bc.button_type || "url", (v) => (bc.button_type = v))), makeField("Стиль", makeSelect([{ value: "default", label: "Нейтральный" }, { value: "primary", label: "Основной" }, { value: "success", label: "Успех" }, { value: "danger", label: "Акцент" }, { value: "link", label: "Ссылка" }], bc.style || "default", (v) => (bc.style = v))));
-      box.append(makeField("Подпись кнопки", makeInput(bc.text, "Подробнее", (v) => (bc.text = v))), row, makeField("URL, текст или запрос", makeInput(bc.value, "https://...", (v) => (bc.value = v))), makeBtn("Удалить кнопку", "btn btn--danger btn--sm", () => { pushUndoSnapshot(); block.buttons.splice(idx, 1); scheduleAutosave(); renderBlocks(); }));
+      const box = document.createElement("div"); box.className = "sub-block"; const r = document.createElement("div"); r.className = "row-2";
+      r.append(makeField("Действие", makeSelect([{ value: "url", label: "Открыть ссылку" }, { value: "copy_text", label: "Скопировать текст" }, { value: "web_app", label: "Mini App (только ЛС)" }, { value: "switch_inline_query", label: "Inline-запрос" }], bc.button_type || "url", (v) => (bc.button_type = v))), makeField("Стиль", makeSelect([{ value: "default", label: "Нейтральный" }, { value: "primary", label: "Основной" }, { value: "success", label: "Успех" }, { value: "danger", label: "Акцент" }, { value: "link", label: "Ссылка" }], bc.style || "default", (v) => (bc.style = v))));
+      box.append(makeField("Подпись кнопки", makeInput(bc.text, "Подробнее", (v) => (bc.text = v))), r, makeField("URL, текст или запрос", makeInput(bc.value, "https://...", (v) => (bc.value = v))), makeBtn("Удалить кнопку", "btn btn--danger btn--sm", () => { pushUndoSnapshot(); block.buttons.splice(idx, 1); scheduleAutosave(); renderBlocks(); }));
       bodyEl.appendChild(box);
     });
-    bodyEl.appendChild(makeBtn("Добавить кнопку", "btn btn--secondary btn--sm", () => { pushUndoSnapshot(); block.buttons.push({ text: "Кнопка", button_type: "url", style: "default", value: "https://" }); scheduleAutosave(); renderBlocks(); }));
-    return;
+    bodyEl.appendChild(makeBtn("Добавить кнопку", "btn btn--secondary btn--sm", () => { pushUndoSnapshot(); block.buttons.push({ text: "Кнопка", button_type: "url", style: "default", value: "https://" }); scheduleAutosave(); renderBlocks(); })); return;
   }
   if (t === "divider") { const n = document.createElement("div"); n.className = "section-hint"; n.style.marginBottom = "0"; n.textContent = "Горизонтальная линия между разделами статьи."; bodyEl.appendChild(n); return; }
   if (t === "footer") bodyEl.append(makeFormattedField(block.text, "Подпись, дата или примечание", (v) => (block.text = v)));
 }
 
 function buildBlockTypeHeader(block, index, blocks) {
-  if (!isTextBlock(block.type)) {
-    const label = document.createElement("span"); label.className = "block-row__type"; label.textContent = getBlockLabel(block.type);
-    return label;
-  }
+  if (!isTextBlock(block.type)) { const s = document.createElement("span"); s.className = "block-row__type"; s.textContent = getBlockLabel(block.type); return s; }
   const sel = document.createElement("select"); sel.className = "block-type-select"; sel.setAttribute("aria-label", `Тип блока ${index + 1}`);
-  for (const tn of TEXT_BLOCK_TYPES) {
-    const opt = document.createElement("option"); opt.value = tn; opt.textContent = getBlockLabel(tn);
-    if (tn === block.type) opt.selected = true;
-    sel.appendChild(opt);
-  }
-  sel.addEventListener("change", () => {
-    if (sel.value === block.type) return;
-    pushUndoSnapshot(); blocks[index] = convertTextBlock(block, sel.value); scheduleAutosave(); renderBlocks(); haptic("light");
-  });
+  for (const tn of TEXT_BLOCK_TYPES) { const o = document.createElement("option"); o.value = tn; o.textContent = getBlockLabel(tn); if (tn === block.type) o.selected = true; sel.appendChild(o); }
+  sel.addEventListener("change", () => { if (sel.value === block.type) return; pushUndoSnapshot(); blocks[index] = convertTextBlock(block, sel.value); scheduleAutosave(); renderBlocks(); haptic("light"); });
   return sel;
 }
 
@@ -1004,119 +672,76 @@ function renderBlocks() {
     handle.addEventListener("dragstart", (e) => { state.dragSourceIndex = index; row.classList.add("is-dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(index)); });
     handle.addEventListener("dragend", () => { state.dragSourceIndex = null; els.blocksContainer.querySelectorAll(".block-row").forEach((el) => el.classList.remove("is-dragging", "is-drop-target")); });
     gutter.append(idxEl, handle);
-
     row.addEventListener("dragover", (e) => { if (state.dragSourceIndex === null || state.dragSourceIndex === index) return; e.preventDefault(); row.classList.add("is-drop-target"); });
     row.addEventListener("dragleave", () => row.classList.remove("is-drop-target"));
-    row.addEventListener("drop", (e) => {
-      e.preventDefault(); row.classList.remove("is-drop-target");
-      const from = state.dragSourceIndex; if (from === null || from === index) return;
-      pushUndoSnapshot(); const [moved] = blocks.splice(from, 1); blocks.splice(index, 0, moved);
-      state.dragSourceIndex = null; scheduleAutosave(); renderBlocks(); haptic("light");
-    });
+    row.addEventListener("drop", (e) => { e.preventDefault(); row.classList.remove("is-drop-target"); const from = state.dragSourceIndex; if (from === null || from === index) return; pushUndoSnapshot(); const [moved] = blocks.splice(from, 1); blocks.splice(index, 0, moved); state.dragSourceIndex = null; scheduleAutosave(); renderBlocks(); haptic("light"); });
 
     const content = document.createElement("div"); content.className = "block-row__content";
     const head = document.createElement("div"); head.className = "block-row__head";
     const ctrls = document.createElement("div"); ctrls.className = "block-row__controls";
-
-    if (isTextBlock(block.type)) {
-      const em = makeBtn("Эмодзи", "icon-btn", toggleEmojiPicker);
-      em.addEventListener("mousedown", (e) => e.preventDefault());
-      ctrls.appendChild(em);
-    }
-    const snipBtn = makeBtn("⊞", "icon-btn", () => saveSnippetAsFromBlock(block));
-    snipBtn.title = "Сохранить блок как сниппет";
-    const dupBtn = makeBtn("⧉", "icon-btn", () => { pushUndoSnapshot(); blocks.splice(index + 1, 0, JSON.parse(JSON.stringify(block))); scheduleAutosave(); renderBlocks(); showToast("Блок продублирован"); });
-    dupBtn.title = "Дублировать блок";
+    if (isTextBlock(block.type)) { const em = makeBtn("Эмодзи", "icon-btn", toggleEmojiPicker); em.addEventListener("mousedown", (e) => e.preventDefault()); ctrls.appendChild(em); }
+    const snip = makeBtn("⊞", "icon-btn", () => saveSnippetFromBlock(block)); snip.title = "Сохранить блок как сниппет";
+    const dup = makeBtn("⧉", "icon-btn", () => { pushUndoSnapshot(); blocks.splice(index + 1, 0, JSON.parse(JSON.stringify(block))); scheduleAutosave(); renderBlocks(); showToast("Блок продублирован"); }); dup.title = "Дублировать блок";
     ctrls.append(
-      snipBtn, dupBtn,
+      snip, dup,
       makeBtn("↑", "icon-btn", () => { if (index === 0) return; pushUndoSnapshot(); [blocks[index - 1], blocks[index]] = [blocks[index], blocks[index - 1]]; scheduleAutosave(); renderBlocks(); }),
       makeBtn("↓", "icon-btn", () => { if (index >= blocks.length - 1) return; pushUndoSnapshot(); [blocks[index + 1], blocks[index]] = [blocks[index], blocks[index + 1]]; scheduleAutosave(); renderBlocks(); }),
       makeBtn("✕", "icon-btn icon-btn--danger", () => { pushUndoSnapshot(); blocks.splice(index, 1); scheduleAutosave(); renderBlocks(); })
     );
     head.append(buildBlockTypeHeader(block, index, blocks), ctrls);
-
     const body = document.createElement("div"); body.className = "block-row__body";
     renderBlockBody(block, body);
-    content.append(head, body);
-    row.append(gutter, content);
-    els.blocksContainer.appendChild(row);
+    content.append(head, body); row.append(gutter, content); els.blocksContainer.appendChild(row);
   });
 }
 
 function renderPalette() {
+  // Заполняем ОБА списка (десктопную колонку и мобильную шторку) из одного каталога
   els.blockPalette.innerHTML = "";
+  els.addBlockGrid.innerHTML = "";
   for (const item of BLOCK_CATALOG) {
-    els.blockPalette.appendChild(makeBtn(item.label, "palette-btn", () => {
-      if (!state.activeArticle) return;
-      pushUndoSnapshot(); haptic("light");
-      state.activeArticle.blocks.push(createDefaultBlock(item.type));
-      scheduleAutosave(); renderBlocks();
-      els.blocksContainer.lastElementChild?.scrollIntoView({ behavior: "smooth", block: "center" });
-    }));
+    els.blockPalette.appendChild(makeBtn(item.label, "palette-btn", () => appendNewBlock(item.type)));
+    els.addBlockGrid.appendChild(makeBtn(item.label, "palette-btn", () => appendNewBlock(item.type)));
   }
 }
 
-/* --- Превью + Линия «Показать ещё» (~8 000 символов) --- */
-
+/* --- Превью + Линия «Показать ещё» --- */
 function insertFoldLine(containerEl, foldLimit) {
   let cumulative = 0;
   for (const child of Array.from(containerEl.children)) {
     const len = (child.textContent || "").length;
     if (cumulative < foldLimit && cumulative + len >= foldLimit) {
-      const marker = document.createElement("div");
-      marker.className = "fold-line";
-      marker.textContent = `Линия «Показать ещё» (~${foldLimit.toLocaleString("ru-RU")} символов)`;
-      containerEl.insertBefore(marker, child.nextSibling);
-      return;
+      const m = document.createElement("div"); m.className = "fold-line";
+      m.textContent = `Линия «Показать ещё» (~${foldLimit.toLocaleString("ru-RU")} символов)`;
+      containerEl.insertBefore(m, child.nextSibling); return;
     }
     cumulative += len;
   }
 }
-
 async function refreshPreview() {
   if (!state.activeArticle) return;
-  els.previewSurface.innerHTML = "";
-  els.previewMetrics.innerHTML = "";
-  els.previewWarnings.classList.add("hidden");
-  if (!(await saveActiveArticle({ silent: true }))) {
-    els.previewWarnings.textContent = "Черновик не удалось сохранить. Проверьте соединение.";
-    els.previewWarnings.classList.remove("hidden");
-    return;
-  }
+  els.previewSurface.innerHTML = ""; els.previewMetrics.innerHTML = ""; els.previewWarnings.classList.add("hidden");
+  if (!(await saveActiveArticle({ silent: true }))) { els.previewWarnings.textContent = "Черновик не удалось сохранить."; els.previewWarnings.classList.remove("hidden"); return; }
   try {
     const res = await api.compileArticle(state.activeArticle.id, "channel");
-    state.lastCompiledHtml = res.html;
-    updateUsagePill(res.plain_text_len);
+    state.lastCompiledHtml = res.html; updateUsagePill(res.plain_text_len);
     const fold = state.limits.fold_chars || 8000;
-    const foldLabel = res.plain_text_len > fold ? `Свернётся на ${fold.toLocaleString("ru-RU")}` : "Видна целиком";
-    [
-      ["Символов", `${res.plain_text_len.toLocaleString("ru-RU")} / ${state.limits.max_chars.toLocaleString("ru-RU")}`],
-      ["До сворачивания", foldLabel],
-      ["Блоков", `${res.block_count} / ${state.limits.max_blocks}`],
-      ["Медиа", `${res.media_count} / ${state.limits.max_media}`],
-    ].forEach(([l, v]) => {
-      const box = document.createElement("div"); box.className = "metric-item";
+    [["Символов", `${res.plain_text_len.toLocaleString("ru-RU")} / ${state.limits.max_chars.toLocaleString("ru-RU")}`], ["До сворачивания", res.plain_text_len > fold ? `Свернётся на ${fold.toLocaleString("ru-RU")}` : "Видна целиком"], ["Блоков", `${res.block_count} / ${state.limits.max_blocks}`], ["Медиа", `${res.media_count} / ${state.limits.max_media}`]].forEach(([l, v]) => {
+      const b = document.createElement("div"); b.className = "metric-item";
       const ls = document.createElement("span"); ls.className = "metric-item__label"; ls.textContent = l;
       const vs = document.createElement("span"); vs.className = "metric-item__value"; vs.textContent = v;
-      box.append(ls, vs); els.previewMetrics.appendChild(box);
+      b.append(ls, vs); els.previewMetrics.appendChild(b);
     });
-    const warnings = [...(res.warnings || [])];
-    if (getEditablePubs().length > 0 && res.html.includes("<tg-emoji")) {
-      warnings.push("При обновлении опубликованного rich-поста с custom emoji Telegram может заменить их на обычные (Bot API #865).");
-    }
-    if (warnings.length) { els.previewWarnings.textContent = warnings.join(" "); els.previewWarnings.classList.remove("hidden"); }
+    const w = [...(res.warnings || [])];
+    if (getEditablePubs().length > 0 && res.html.includes("<tg-emoji")) w.push("При обновлении опубликованного rich-поста с custom emoji Telegram может заменить их на обычные (Bot API #865).");
+    if (w.length) { els.previewWarnings.textContent = w.join(" "); els.previewWarnings.classList.remove("hidden"); }
     els.previewSurface.appendChild(renderSafePreviewHtml(res.html, state.media, getEmojiPreview));
     if (res.plain_text_len > fold) insertFoldLine(els.previewSurface, fold);
     els.compiledHtmlView.textContent = res.html;
-  } catch (e) {
-    els.previewWarnings.textContent = e.message;
-    els.previewWarnings.classList.remove("hidden");
-    els.compiledHtmlView.textContent = "";
-  }
+  } catch (e) { els.previewWarnings.textContent = e.message; els.previewWarnings.classList.remove("hidden"); els.compiledHtmlView.textContent = ""; }
 }
 
-/* --- Публикация, мульти-каналы, расписание --- */
-
+/* --- Публикация --- */
 async function updateAllEditablePosts() {
   if (!state.activeArticle || !(await saveActiveArticle({ silent: true }))) return;
   els.btnHeaderUpdatePost.disabled = true; els.btnPublishUpdateAll.disabled = true;
@@ -1129,15 +754,10 @@ async function updateAllEditablePosts() {
   } catch (e) { showToast(e.message, true); }
   finally { els.btnHeaderUpdatePost.disabled = false; els.btnPublishUpdateAll.disabled = false; }
 }
-
 function renderPublishView() {
   els.publishChannelsEmpty.classList.toggle("hidden", state.channels.length > 0);
   els.publishChannelSelect.innerHTML = "";
-  for (const ch of state.channels) {
-    const opt = document.createElement("option"); opt.value = ch.chat_id;
-    opt.textContent = ch.username ? `${ch.title} (@${ch.username})` : `${ch.title} (${ch.chat_id})`;
-    els.publishChannelSelect.appendChild(opt);
-  }
+  for (const ch of state.channels) { const o = document.createElement("option"); o.value = ch.chat_id; o.textContent = ch.username ? `${ch.title} (@${ch.username})` : `${ch.title} (${ch.chat_id})`; els.publishChannelSelect.appendChild(o); }
   const pubs = state.activeArticle?.publications || [];
   els.btnPublishUpdateAll.classList.toggle("hidden", getEditablePubs().length < 2);
   els.publicationsList.innerHTML = "";
@@ -1146,24 +766,13 @@ function renderPublishView() {
     const row = document.createElement("div"); row.className = "list-row";
     const main = document.createElement("div"); main.className = "list-row__main";
     const t = document.createElement("span"); t.className = "list-row__title"; t.textContent = pub.channel_title || String(pub.channel_id);
-    const m = document.createElement("span"); m.className = "list-row__meta";
-    m.textContent = `#${pub.message_id} · ${pub.delivery_mode === "forward" ? "Пересылка (не редактируется)" : "Прямая публикация"}${pub.status === "deleted_remote" ? " · Удалён в канале" : ""} · Изм.: ${fmtDate(pub.last_edited_at)}`;
+    const m = document.createElement("span"); m.className = "list-row__meta"; m.textContent = `#${pub.message_id} · ${pub.delivery_mode === "forward" ? "Пересылка" : "Прямая"}${pub.status === "deleted_remote" ? " · Удалён в канале" : ""} · ${fmtDate(pub.last_edited_at)}`;
     main.append(t, m);
     const acts = document.createElement("div"); acts.className = "list-row__actions";
-    if (pub.status === "active" && pub.delivery_mode === "direct") {
-      acts.appendChild(makeBtn("Обновить", "btn btn--secondary btn--sm", async () => {
-        if (!(await saveActiveArticle({ silent: true }))) return;
-        try { const res = await api.publishArticle(state.activeArticle.id, { mode: "update", publication_id: pub.id }); mergeArticleMetadata(res.article); renderPublishView(); showToast(res.status === "unchanged" ? "Изменений нет — пост уже актуален" : "Пост обновлён"); }
-        catch (e) { showToast(e.message, true); try { mergeArticleMetadata((await api.getArticle(state.activeArticle.id)).article); renderPublishView(); } catch {} }
-      }));
-    }
-    acts.appendChild(makeBtn("Отвязать", "btn btn--danger btn--sm", async () => {
-      try { await api.unlinkPublication(pub.id); mergeArticleMetadata((await api.getArticle(state.activeArticle.id)).article); renderPublishView(); showToast("Отвязано"); }
-      catch (e) { showToast(e.message, true); }
-    }));
+    if (pub.status === "active" && pub.delivery_mode === "direct") acts.appendChild(makeBtn("Обновить", "btn btn--secondary btn--sm", async () => { if (!(await saveActiveArticle({ silent: true }))) return; try { const r = await api.publishArticle(state.activeArticle.id, { mode: "update", publication_id: pub.id }); mergeArticleMetadata(r.article); renderPublishView(); showToast(r.status === "unchanged" ? "Изменений нет" : "Пост обновлён"); } catch (e) { showToast(e.message, true); try { mergeArticleMetadata((await api.getArticle(state.activeArticle.id)).article); renderPublishView(); } catch {} } }));
+    acts.appendChild(makeBtn("Отвязать", "btn btn--danger btn--sm", async () => { try { await api.unlinkPublication(pub.id); mergeArticleMetadata((await api.getArticle(state.activeArticle.id)).article); renderPublishView(); showToast("Отвязано"); } catch (e) { showToast(e.message, true); } }));
     row.append(main, acts); els.publicationsList.appendChild(row);
   }
-
   const sch = state.activeArticle?.scheduled_posts || [];
   els.scheduledList.innerHTML = "";
   if (!sch.length) { const p = document.createElement("p"); p.className = "section-hint"; p.style.paddingTop = "10px"; p.textContent = "Запланированных публикаций нет."; els.scheduledList.appendChild(p); }
@@ -1171,30 +780,21 @@ function renderPublishView() {
     const row = document.createElement("div"); row.className = "list-row";
     const main = document.createElement("div"); main.className = "list-row__main";
     const t = document.createElement("span"); t.className = "list-row__title"; t.textContent = `${job.channel_title || job.channel_id} — ${fmtDate(job.scheduled_for)}`;
-    const m = document.createElement("span"); m.className = "list-row__meta";
-    m.textContent = job.status === "failed" ? `Ошибка: ${job.last_error || "неизвестно"}` : (job.status === "sending" ? "Отправляется…" : `Ожидает (${job.delivery_mode === "forward" ? "пересылка" : "напрямую"})`);
+    const m = document.createElement("span"); m.className = "list-row__meta"; m.textContent = job.status === "failed" ? `Ошибка: ${job.last_error || "неизвестно"}` : (job.status === "sending" ? "Отправляется…" : `Ожидает (${job.delivery_mode === "forward" ? "пересылка" : "напрямую"})`);
     main.append(t, m);
-    row.append(main, makeBtn("Отменить", "btn btn--danger btn--sm", async () => {
-      try { await api.cancelScheduled(job.id); mergeArticleMetadata((await api.getArticle(state.activeArticle.id)).article); renderPublishView(); showToast("Отменено"); }
-      catch (e) { showToast(e.message, true); }
-    }));
+    row.append(main, makeBtn("Отменить", "btn btn--danger btn--sm", async () => { try { await api.cancelScheduled(job.id); mergeArticleMetadata((await api.getArticle(state.activeArticle.id)).article); renderPublishView(); showToast("Отменено"); } catch (e) { showToast(e.message, true); } }));
     els.scheduledList.appendChild(row);
   }
-
   els.channelsList.innerHTML = "";
   for (const ch of state.channels) {
     const row = document.createElement("div"); row.className = "list-row";
     const info = document.createElement("span"); info.textContent = ch.username ? `${ch.title} (@${ch.username})` : ch.title;
-    row.append(info, makeBtn("Отключить", "btn btn--danger btn--sm", async () => {
-      try { await api.deleteChannel(ch.chat_id); state.channels = state.channels.filter((c) => c.chat_id !== ch.chat_id); renderPublishView(); showToast("Канал отключён"); }
-      catch (e) { showToast(e.message, true); }
-    }));
+    row.append(info, makeBtn("Отключить", "btn btn--danger btn--sm", async () => { try { await api.deleteChannel(ch.chat_id); state.channels = state.channels.filter((c) => c.chat_id !== ch.chat_id); renderPublishView(); showToast("Канал отключён"); } catch (e) { showToast(e.message, true); } }));
     els.channelsList.appendChild(row);
   }
 }
 
 /* --- Медиатека --- */
-
 function renderMediaLibrary() {
   els.mediaList.innerHTML = "";
   if (!state.media.length) { const p = document.createElement("p"); p.className = "section-hint"; p.textContent = "Медиафайлов пока нет."; els.mediaList.appendChild(p); return; }
@@ -1213,9 +813,10 @@ function renderMediaLibrary() {
 }
 
 /* --- События --- */
-
 function bindEvents() {
   els.btnCreateArticle.addEventListener("click", createNewArticle);
+  els.btnOpenAddBlock.addEventListener("click", openAddBlockModal);
+  els.btnCloseAddBlock.addEventListener("click", closeAddBlockModal);
   els.btnOpenTemplatesList.addEventListener("click", () => openTemplatesModal("builtin"));
   els.btnOpenTemplatesEditor.addEventListener("click", () => openTemplatesModal("snippets"));
   els.btnBuildToc.addEventListener("click", handleBuildToc);
@@ -1228,136 +829,67 @@ function bindEvents() {
   els.btnRedo.addEventListener("click", performRedo);
   els.btnOpenRevisions.addEventListener("click", openRevisionsModal);
   els.btnCloseRevisions.addEventListener("click", closeRevisionsModal);
-  els.btnCreateRevision.addEventListener("click", async () => {
-    if (!state.activeArticle || !(await saveActiveArticle({ silent: true }))) return;
-    try { await api.createRevision(state.activeArticle.id, "manual"); showToast("Снимок сохранён"); openRevisionsModal(); }
-    catch (e) { showToast(e.message, true); }
-  });
+  els.btnCreateRevision.addEventListener("click", async () => { if (!state.activeArticle || !(await saveActiveArticle({ silent: true }))) return; try { await api.createRevision(state.activeArticle.id, "manual"); showToast("Снимок сохранён"); openRevisionsModal(); } catch (e) { showToast(e.message, true); } });
   els.btnHeaderUpdatePost.addEventListener("click", updateAllEditablePosts);
   els.btnPublishUpdateAll.addEventListener("click", updateAllEditablePosts);
   els.btnSaveNow.addEventListener("click", () => saveActiveArticle({ silent: false, force: true }));
 
-  // Cover Generator events
   els.btnCloseCover.addEventListener("click", closeCoverModal);
   els.btnCancelCover.addEventListener("click", closeCoverModal);
   [els.coverTemplateSelect, els.coverSizeSelect, els.coverShowLogo].forEach((el) => el.addEventListener("change", redrawCover));
   [els.coverTitleInput, els.coverRubricInput, els.coverMetaInput].forEach((el) => el.addEventListener("input", redrawCover));
-  els.coverPhotoInput.addEventListener("change", async () => {
-    const f = els.coverPhotoInput.files?.[0]; if (!f) return;
-    try { state.coverPhotoImg = await loadPhotoFileForCover(f); redrawCover(); }
-    catch { showToast("Не удалось открыть фото", true); }
-    finally { els.coverPhotoInput.value = ""; }
-  });
+  els.coverPhotoInput.addEventListener("change", async () => { const f = els.coverPhotoInput.files?.[0]; if (!f) return; try { state.coverPhotoImg = await loadPhotoFileForCover(f); redrawCover(); } catch { showToast("Не удалось открыть фото", true); } finally { els.coverPhotoInput.value = ""; } });
   els.btnCoverClearPhoto.addEventListener("click", () => { state.coverPhotoImg = null; redrawCover(); });
-  els.btnCoverDownload.addEventListener("click", async () => {
-    try {
-      const file = await canvasToPngFile(els.coverCanvas, `articler-cover-${els.coverSizeSelect.value}.png`);
-      const url = URL.createObjectURL(file);
-      const a = document.createElement("a"); a.href = url; a.download = file.name; a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showToast("PNG скачан");
-    } catch (e) { showToast(e.message, true); }
-  });
+  els.btnCoverDownload.addEventListener("click", async () => { try { const f = await canvasToPngFile(els.coverCanvas, `articler-cover-${els.coverSizeSelect.value}.png`); const url = URL.createObjectURL(f); const a = document.createElement("a"); a.href = url; a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); showToast("PNG скачан"); } catch (e) { showToast(e.message, true); } });
   els.btnCoverInsert.addEventListener("click", async () => {
-    if (!state.activeArticle) return;
-    els.btnCoverInsert.disabled = true;
+    if (!state.activeArticle) return; els.btnCoverInsert.disabled = true;
     try {
-      const file = await canvasToPngFile(els.coverCanvas, `cover-${Date.now()}.png`);
-      const res = await api.uploadMedia(file, `Обложка: ${els.coverTitleInput.value.trim().slice(0, 60)}`);
-      state.media.unshift(res.item);
-      pushUndoSnapshot();
+      const f = await canvasToPngFile(els.coverCanvas, `cover-${Date.now()}.png`);
+      const res = await api.uploadMedia(f, `Обложка: ${els.coverTitleInput.value.trim().slice(0, 60)}`);
+      state.media.unshift(res.item); pushUndoSnapshot();
       const blocks = state.activeArticle.blocks;
-      const insertAt = blocks[0]?.type === "heading" && Number(blocks[0].level) === 1 ? 1 : 0;
-      blocks.splice(insertAt, 0, { type: "photo", media_id: res.item.id, url: "", caption: "", credit: "", spoiler: false });
-      scheduleAutosave(); renderBlocks(); closeCoverModal(); switchView("editor");
-      haptic("medium"); showToast("Обложка вставлена в статью");
-    } catch (e) { showToast(e.message, true); }
-    finally { els.btnCoverInsert.disabled = false; }
+      blocks.splice(blocks[0]?.type === "heading" && Number(blocks[0].level) === 1 ? 1 : 0, 0, { type: "photo", media_id: res.item.id, url: "", caption: "", credit: "", spoiler: false });
+      scheduleAutosave(); renderBlocks(); closeCoverModal(); switchView("editor"); haptic("medium"); showToast("Обложка вставлена");
+    } catch (e) { showToast(e.message, true); } finally { els.btnCoverInsert.disabled = false; }
   });
 
-  // Templates & Snippets events
   els.btnCloseTemplates.addEventListener("click", closeTemplatesModal);
-  els.templatesTabGroup.addEventListener("click", (e) => {
-    const btn = e.target.closest(".segmented__btn"); if (!btn) return;
-    state.templatesTab = btn.dataset.libTab;
-    syncSegmented(els.templatesTabGroup, "libTab", state.templatesTab);
-    renderTemplatesList();
-  });
+  els.templatesTabGroup.addEventListener("click", (e) => { const b = e.target.closest(".segmented__btn"); if (!b) return; state.templatesTab = b.dataset.libTab; syncSegmented(els.templatesTabGroup, "libTab", state.templatesTab); renderTemplatesList(); });
   els.btnTemplatesSaveCurrent.addEventListener("click", async () => {
     if (!state.activeArticle || !(await saveActiveArticle({ silent: true }))) return;
-    const title = prompt("Название шаблона:", state.activeArticle.title);
-    if (!title || !title.trim()) return;
-    try {
-      const res = await api.createSnippet({
-        kind: "template", title: title.trim(),
-        description: `Блоков: ${state.activeArticle.blocks.length}`,
-        blocks: state.activeArticle.blocks,
-      });
-      state.snippets.unshift(res.item);
-      state.templatesTab = "templates";
-      syncSegmented(els.templatesTabGroup, "libTab", "templates");
-      renderTemplatesList();
-      showToast("Шаблон сохранён");
-    } catch (e) { showToast(e.message, true); }
+    const title = prompt("Название шаблона:", state.activeArticle.title); if (!title || !title.trim()) return;
+    try { const r = await api.createSnippet({ kind: "template", title: title.trim(), description: `Блоков: ${state.activeArticle.blocks.length}`, blocks: state.activeArticle.blocks }); state.snippets.unshift(r.item); state.templatesTab = "templates"; syncSegmented(els.templatesTabGroup, "libTab", "templates"); renderTemplatesList(); showToast("Шаблон сохранён"); }
+    catch (e) { showToast(e.message, true); }
   });
 
   els.btnCloseSnippetEdit.addEventListener("click", closeSnippetEditModal);
   els.btnCancelSnippetEdit.addEventListener("click", closeSnippetEditModal);
   els.btnSaveSnippetEdit.addEventListener("click", async () => {
     const sn = state.editingSnippet; if (!sn) return;
-    const nextBlocks = JSON.parse(JSON.stringify(sn.blocks || []));
-    if (!els.snippetEditTextWrap.classList.contains("hidden") && nextBlocks[0]) {
-      nextBlocks[0].text = els.snippetEditText.value;
-    }
+    const next = JSON.parse(JSON.stringify(sn.blocks || []));
+    if (!els.snippetEditTextWrap.classList.contains("hidden") && next[0]) next[0].text = els.snippetEditText.value;
     els.btnSaveSnippetEdit.disabled = true;
     try {
-      const res = await api.updateSnippet(sn.id, {
-        title: els.snippetEditTitle.value.trim() || sn.title,
-        description: els.snippetEditDesc.value.trim(),
-        blocks: nextBlocks,
-        propagate: els.snippetEditPropagate.checked,
-      });
-      const idx = state.snippets.findIndex((x) => x.id === sn.id);
-      if (idx >= 0) state.snippets[idx] = res.item;
-      if (state.activeArticle && res.propagated_count > 0) {
-        const fresh = await api.getArticle(state.activeArticle.id);
-        state.activeArticle = fresh.article;
-        state.editVersion = 0; state.savedVersion = 0; state.dirty = false;
-        renderBlocks();
-      }
-      closeSnippetEditModal();
-      renderTemplatesList();
-      showToast(res.propagated_count > 0 ? `Сниппет обновлён в статьях: ${res.propagated_count}` : "Сниппет обновлён");
-    } catch (e) { showToast(e.message, true); }
-    finally { els.btnSaveSnippetEdit.disabled = false; }
+      const r = await api.updateSnippet(sn.id, { title: els.snippetEditTitle.value.trim() || sn.title, description: els.snippetEditDesc.value.trim(), blocks: next, propagate: els.snippetEditPropagate.checked });
+      const idx = state.snippets.findIndex((x) => x.id === sn.id); if (idx >= 0) state.snippets[idx] = r.item;
+      if (state.activeArticle && r.propagated_count > 0) { state.activeArticle = (await api.getArticle(state.activeArticle.id)).article; state.editVersion = 0; state.savedVersion = 0; state.dirty = false; renderBlocks(); }
+      closeSnippetEditModal(); renderTemplatesList();
+      showToast(r.propagated_count > 0 ? `Сниппет обновлён в статьях: ${r.propagated_count}` : "Сниппет обновлён");
+    } catch (e) { showToast(e.message, true); } finally { els.btnSaveSnippetEdit.disabled = false; }
   });
 
-  // Backdrops
-  [
-    [els.importModal, "import", closeImportModal],
-    [els.revisionsModal, "revisions", closeRevisionsModal],
-    [els.coverModal, "cover", closeCoverModal],
-    [els.templatesModal, "templates", closeTemplatesModal],
-    [els.snippetEditModal, "snippet-edit", closeSnippetEditModal],
-  ].forEach(([el, key, fn]) => el.addEventListener("click", (e) => { if (e.target.dataset?.closeModal === key) fn(); }));
+  [[els.addBlockModal, "add-block", closeAddBlockModal], [els.importModal, "import", closeImportModal], [els.revisionsModal, "revisions", closeRevisionsModal], [els.coverModal, "cover", closeCoverModal], [els.templatesModal, "templates", closeTemplatesModal], [els.snippetEditModal, "snippet-edit", closeSnippetEditModal]]
+    .forEach(([el, k, fn]) => el.addEventListener("click", (e) => { if (e.target.dataset?.closeModal === k) fn(); }));
 
-  // Filters, search, delivery, import
   els.articlesFilters.addEventListener("click", (e) => {
-    const btn = e.target.closest(".filter-tab"); if (!btn) return;
-    state.articlesFilter = btn.dataset.status;
-    els.articlesFilters.querySelectorAll(".filter-tab").forEach((el) => {
-      const active = el.dataset.status === state.articlesFilter;
-      el.classList.toggle("active", active); el.setAttribute("aria-selected", String(active));
-    });
+    const b = e.target.closest(".filter-tab"); if (!b) return; state.articlesFilter = b.dataset.status;
+    els.articlesFilters.querySelectorAll(".filter-tab").forEach((el) => { const a = el.dataset.status === state.articlesFilter; el.classList.toggle("active", a); el.setAttribute("aria-selected", String(a)); });
     reloadArticlesList();
   });
   els.articlesSearch.addEventListener("input", () => { state.articlesSearch = els.articlesSearch.value; clearTimeout(state.searchTimer); state.searchTimer = setTimeout(reloadArticlesList, SEARCH_MS); });
   els.deliveryModeGroup.addEventListener("click", (e) => {
-    const btn = e.target.closest(".segmented__btn"); if (!btn) return;
-    state.deliveryMode = btn.dataset.delivery; syncSegmented(els.deliveryModeGroup, "delivery", state.deliveryMode);
-    els.deliveryModeHint.textContent = state.deliveryMode === "forward"
-      ? "Бот отправит статью вам в личку (с премиум-эмодзи) и перешлёт в канал. Пересланные посты нельзя редактировать."
-      : "Прямая отправка позволяет потом редактировать пост в канале.";
+    const b = e.target.closest(".segmented__btn"); if (!b) return; state.deliveryMode = b.dataset.delivery; syncSegmented(els.deliveryModeGroup, "delivery", state.deliveryMode);
+    els.deliveryModeHint.textContent = state.deliveryMode === "forward" ? "Бот отправит статью вам в личку (с премиум-эмодзи) и перешлёт в канал. Пересланные посты нельзя редактировать." : "Прямая отправка позволяет потом редактировать пост в канале.";
   });
 
   els.btnCloseImport.addEventListener("click", closeImportModal);
@@ -1368,14 +900,12 @@ function bindEvents() {
   els.importFileInput.addEventListener("change", async () => {
     const f = els.importFileInput.files?.[0]; if (!f) return;
     try {
-      els.importTextarea.value = await f.text();
-      const ln = f.name.toLowerCase();
+      els.importTextarea.value = await f.text(); const ln = f.name.toLowerCase();
       state.importFormat = /\.html?$/.test(ln) ? "html" : (/\.m(d|arkdown)$/.test(ln) ? "markdown" : "auto");
       syncSegmented(els.importFormatGroup, "format", state.importFormat);
       if (state.importTarget === "new" && !els.importTitleInput.value.trim()) els.importTitleInput.value = f.name.replace(/\.(md|markdown|txt|html|htm)$/i, "");
       els.importError.classList.add("hidden");
-    } catch { showToast("Не удалось прочитать файл", true); }
-    finally { els.importFileInput.value = ""; }
+    } catch { showToast("Не удалось прочитать файл", true); } finally { els.importFileInput.value = ""; }
   });
   els.importTextarea.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); submitImport(); } });
 
@@ -1385,6 +915,7 @@ function bindEvents() {
       else if (isModalOpen(els.templatesModal)) closeTemplatesModal();
       else if (isModalOpen(els.coverModal)) closeCoverModal();
       else if (isModalOpen(els.revisionsModal)) closeRevisionsModal();
+      else if (isModalOpen(els.addBlockModal)) closeAddBlockModal();
       else if (isModalOpen(els.importModal)) closeImportModal();
       return;
     }
@@ -1397,54 +928,40 @@ function bindEvents() {
   els.articleTitle.addEventListener("input", () => { if (state.activeArticle) { state.activeArticle.title = els.articleTitle.value; scheduleAutosave(); } });
   els.settingRtl.addEventListener("change", () => { if (state.activeArticle) { state.activeArticle.settings.is_rtl = els.settingRtl.checked; scheduleAutosave(); } });
   els.settingSkipEntities.addEventListener("change", () => { if (state.activeArticle) { state.activeArticle.settings.skip_entity_detection = els.settingSkipEntities.checked; scheduleAutosave(); } });
-
   els.btnRefreshPreview.addEventListener("click", refreshPreview);
   els.btnCopyHtml.addEventListener("click", async () => { if (!state.lastCompiledHtml) return; try { await navigator.clipboard.writeText(state.lastCompiledHtml); showToast("Скопировано"); } catch { showToast("Не удалось скопировать", true); } });
   els.btnSendPreview.addEventListener("click", async () => {
-    if (!state.activeArticle || !(await saveActiveArticle({ silent: true }))) return;
-    els.btnSendPreview.disabled = true;
-    try { await api.sendPreview(state.activeArticle.id); haptic("medium"); showToast("Превью отправлено"); }
-    catch (e) { showToast(e.message, true); } finally { els.btnSendPreview.disabled = false; }
+    if (!state.activeArticle || !(await saveActiveArticle({ silent: true }))) return; els.btnSendPreview.disabled = true;
+    try { await api.sendPreview(state.activeArticle.id); haptic("medium"); showToast("Превью отправлено"); } catch (e) { showToast(e.message, true); } finally { els.btnSendPreview.disabled = false; }
   });
   els.btnPublishNew.addEventListener("click", async () => {
-    if (!state.activeArticle) return;
-    const chId = Number(els.publishChannelSelect.value);
+    if (!state.activeArticle) return; const chId = Number(els.publishChannelSelect.value);
     if (!chId) { showToast("Выберите канал", true); return; }
-    if (!(await saveActiveArticle({ silent: true }))) return;
-    els.btnPublishNew.disabled = true;
+    if (!(await saveActiveArticle({ silent: true }))) return; els.btnPublishNew.disabled = true;
     try {
-      const res = await api.publishArticle(state.activeArticle.id, { mode: "new", channel_id: chId, disable_notification: els.optSilent.checked, protect_content: els.optProtect.checked, delivery_mode: state.deliveryMode });
-      mergeArticleMetadata(res.article); renderPublishView(); haptic("heavy"); showToast("Опубликовано");
+      const r = await api.publishArticle(state.activeArticle.id, { mode: "new", channel_id: chId, disable_notification: els.optSilent.checked, protect_content: els.optProtect.checked, delivery_mode: state.deliveryMode });
+      mergeArticleMetadata(r.article); renderPublishView(); haptic("heavy"); showToast("Опубликовано");
     } catch (e) { showToast(e.message, true); } finally { els.btnPublishNew.disabled = false; }
   });
   els.btnScheduleSubmit.addEventListener("click", async () => {
-    if (!state.activeArticle) return;
-    const chId = Number(els.publishChannelSelect.value);
+    if (!state.activeArticle) return; const chId = Number(els.publishChannelSelect.value);
     if (!chId) { showToast("Выберите канал", true); return; }
-    const val = els.scheduleDatetime.value;
-    if (!val) { showToast("Выберите дату и время", true); return; }
-    const dt = new Date(val);
-    if (Number.isNaN(dt.getTime()) || dt <= new Date()) { showToast("Выберите время в будущем", true); return; }
-    if (!(await saveActiveArticle({ silent: true }))) return;
-    els.btnScheduleSubmit.disabled = true;
+    const val = els.scheduleDatetime.value; if (!val) { showToast("Выберите дату и время", true); return; }
+    const dt = new Date(val); if (Number.isNaN(dt.getTime()) || dt <= new Date()) { showToast("Выберите время в будущем", true); return; }
+    if (!(await saveActiveArticle({ silent: true }))) return; els.btnScheduleSubmit.disabled = true;
     try {
-      const res = await api.scheduleArticle(state.activeArticle.id, { channel_id: chId, scheduled_for: dt.toISOString(), disable_notification: els.optSilent.checked, protect_content: els.optProtect.checked, delivery_mode: state.deliveryMode });
-      mergeArticleMetadata(res.article); els.scheduleDatetime.value = ""; renderPublishView(); showToast("Запланировано");
+      const r = await api.scheduleArticle(state.activeArticle.id, { channel_id: chId, scheduled_for: dt.toISOString(), disable_notification: els.optSilent.checked, protect_content: els.optProtect.checked, delivery_mode: state.deliveryMode });
+      mergeArticleMetadata(r.article); els.scheduleDatetime.value = ""; renderPublishView(); showToast("Запланировано");
     } catch (e) { showToast(e.message, true); } finally { els.btnScheduleSubmit.disabled = false; }
   });
   els.btnConnectChannel.addEventListener("click", async () => {
-    const id = els.connectChannelInput.value.trim(); if (!id) return;
-    els.btnConnectChannel.disabled = true;
-    try {
-      const res = await api.connectChannel(id);
-      const idx = state.channels.findIndex((c) => c.chat_id === res.channel.chat_id);
-      if (idx >= 0) state.channels[idx] = res.channel; else state.channels.unshift(res.channel);
-      els.connectChannelInput.value = ""; renderPublishView(); showToast("Канал подключён");
-    } catch (e) { showToast(e.message, true); } finally { els.btnConnectChannel.disabled = false; }
+    const id = els.connectChannelInput.value.trim(); if (!id) return; els.btnConnectChannel.disabled = true;
+    try { const r = await api.connectChannel(id); const i = state.channels.findIndex((c) => c.chat_id === r.channel.chat_id); if (i >= 0) state.channels[i] = r.channel; else state.channels.unshift(r.channel); els.connectChannelInput.value = ""; renderPublishView(); showToast("Канал подключён"); }
+    catch (e) { showToast(e.message, true); } finally { els.btnConnectChannel.disabled = false; }
   });
   els.mediaFileInput.addEventListener("change", async () => {
     const f = els.mediaFileInput.files?.[0]; if (!f) return;
-    try { const res = await uploadOptimizedFile(f); state.media.unshift(res.item); renderMediaLibrary(); showToast("Файл загружен"); }
+    try { const r = await uploadOptimizedFile(f); state.media.unshift(r.item); renderMediaLibrary(); showToast("Файл загружен"); }
     catch (e) { showToast(e.message, true); } finally { els.mediaFileInput.value = ""; }
   });
 
@@ -1454,63 +971,41 @@ function bindEvents() {
       if (isModalOpen(els.templatesModal)) { closeTemplatesModal(); return; }
       if (isModalOpen(els.coverModal)) { closeCoverModal(); return; }
       if (isModalOpen(els.revisionsModal)) { closeRevisionsModal(); return; }
+      if (isModalOpen(els.addBlockModal)) { closeAddBlockModal(); return; }
       if (isEmojiPickerOpen()) { closeEmojiPicker(); return; }
       if (isModalOpen(els.importModal)) { closeImportModal(); return; }
-      await saveActiveArticle({ silent: true });
-      state.activeArticle = null;
-      updateUsagePill(); switchView("articles"); await reloadArticlesList();
+      await saveActiveArticle({ silent: true }); state.activeArticle = null; updateUsagePill(); switchView("articles"); await reloadArticlesList();
     });
   }
 }
 
 async function bootstrap() {
-  initTheme();
-  initCoverSelects();
+  initTheme(); initCoverSelects();
   initSelectionMenu({ onOpenEmojiPicker: toggleEmojiPicker });
   initEmojiPicker({
     onSelect: (item) => { if (!insertCustomEmojiAtCaret(item)) showToast("Поставьте курсор в текстовый блок", true); else haptic("light"); },
-    onPacksChanged: (_packs, msg) => {
-      if (msg) showToast(msg);
-      if (state.activeArticle && state.activeTab === "editor" && !state.savePromise) renderBlocks();
-      else if (state.activeTab === "preview") refreshPreview();
-    },
+    onPacksChanged: (_packs, msg) => { if (msg) showToast(msg); if (state.activeArticle && state.activeTab === "editor" && !state.savePromise) renderBlocks(); else if (state.activeTab === "preview") refreshPreview(); },
   });
-
   if (tg) {
     tg.ready(); tg.expand(); applySafeAreas();
-    tg.onEvent?.("safeAreaChanged", applySafeAreas);
-    tg.onEvent?.("contentSafeAreaChanged", applySafeAreas);
-    tg.onEvent?.("fullscreenChanged", applySafeAreas);
-    tg.onEvent?.("fullscreenFailed", () => { tg.expand?.(); applySafeAreas(); });
+    tg.onEvent?.("safeAreaChanged", applySafeAreas); tg.onEvent?.("contentSafeAreaChanged", applySafeAreas);
+    tg.onEvent?.("fullscreenChanged", applySafeAreas); tg.onEvent?.("fullscreenFailed", () => { tg.expand?.(); applySafeAreas(); });
     requestDesktopFullscreen();
   }
-
-  renderPalette();
-  bindEvents();
-
+  renderPalette(); bindEvents();
   try {
     const [meRes, articlesRes, channelsRes, mediaRes, emojiRes, snipRes] = await Promise.all([
-      api.getMe(),
-      api.listArticles({ status: state.articlesFilter, search: state.articlesSearch }),
-      api.listChannels(),
-      api.listMedia(),
+      api.getMe(), api.listArticles({ status: state.articlesFilter, search: state.articlesSearch }),
+      api.listChannels(), api.listMedia(),
       api.listEmojiPacks().catch(() => ({ items: [] })),
       api.listSnippets().catch(() => ({ items: [] })),
     ]);
-    state.user = meRes.user;
-    state.limits = meRes.limits;
-    state.articles = articlesRes.items;
-    state.channels = channelsRes.items;
-    state.media = mediaRes.items;
-    setEmojiPacks(emojiRes.items || []);
-    state.snippets = snipRes.items || [];
-    renderArticlesList();
-    updateUsagePill();
-    switchView("articles");
+    state.user = meRes.user; state.limits = meRes.limits; state.articles = articlesRes.items;
+    state.channels = channelsRes.items; state.media = mediaRes.items;
+    setEmojiPacks(emojiRes.items || []); state.snippets = snipRes.items || [];
+    renderArticlesList(); updateUsagePill(); switchView("articles");
   } catch (err) {
-    els.saveStatus.classList.remove("hidden");
-    setStatus("Нет доступа");
-    showToast(err.message, true);
+    els.saveStatus.classList.remove("hidden"); setStatus("Нет доступа"); showToast(err.message, true);
     els.articlesList.innerHTML = "";
     const empty = document.createElement("div"); empty.className = "empty-state";
     const h = document.createElement("h2"); h.className = "empty-state__title"; h.textContent = "Требуется запуск из Telegram";
