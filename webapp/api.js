@@ -33,11 +33,7 @@ async function request(path, options = {}) {
 export const api = {
   getMe: () => request("/api/me"),
   listArticles: ({ limit = 50, offset = 0, status = "all", search = "" } = {}) => {
-    const params = new URLSearchParams({
-      limit: String(limit),
-      offset: String(offset),
-      status,
-    });
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset), status });
     if (search.trim()) params.set("search", search.trim());
     return request(`/api/articles?${params.toString()}`);
   },
@@ -87,6 +83,19 @@ export const api = {
     }),
   cancelScheduled: (scheduleId) =>
     request(`/api/scheduled/${encodeURIComponent(scheduleId)}`, { method: "DELETE" }),
+  listSnippets: (kind = "") => {
+    const qs = kind ? `?kind=${encodeURIComponent(kind)}` : "";
+    return request(`/api/snippets${qs}`);
+  },
+  createSnippet: (data) => request("/api/snippets", { method: "POST", body: JSON.stringify(data) }),
+  updateSnippet: (id, data) =>
+    request(`/api/snippets/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(data) }),
+  deleteSnippet: (id) => request(`/api/snippets/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  createArticleFromSnippet: (snippetId, title = "") =>
+    request(`/api/articles/from-snippet/${encodeURIComponent(snippetId)}`, {
+      method: "POST",
+      body: JSON.stringify({ title }),
+    }),
   listChannels: () => request("/api/channels"),
   connectChannel: (identifier) =>
     request("/api/channels", { method: "POST", body: JSON.stringify({ identifier }) }),

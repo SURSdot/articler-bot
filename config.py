@@ -1,4 +1,4 @@
-"""Централизованная конфигурация приложения (Supabase + Scheduler + Revisions + Bot API 10.5)."""
+"""Централизованная конфигурация Articler (Этап 2: fold line, шаблоны и сниппеты)."""
 
 from functools import lru_cache
 from pathlib import Path
@@ -12,6 +12,7 @@ WEBAPP_DIR: Final[Path] = BASE_DIR / "webapp"
 
 # Официальные лимиты Telegram Rich Messages (Bot API 10.1–10.5)
 RICH_MESSAGE_MAX_CHARS: Final[int] = 32_768
+RICH_MESSAGE_FOLD_CHARS: Final[int] = 8_000
 RICH_MESSAGE_MAX_BLOCKS: Final[int] = 500
 RICH_MESSAGE_MAX_MEDIA: Final[int] = 50
 RICH_MESSAGE_MAX_NESTING: Final[int] = 16
@@ -21,13 +22,14 @@ MAX_TABLE_ROWS: Final[int] = 50
 MAX_TABLE_COLS: Final[int] = 20
 MAX_IMPORT_RAW_CHARS: Final[int] = 200_000
 
-# Эмодзи, корзина, версии и отложенный постинг
+# Эмодзи, корзина, версии, отложенный постинг, шаблоны/сниппеты
 MAX_EMOJI_PACKS_PER_USER: Final[int] = 20
 MAX_EMOJI_ITEMS_PER_PACK: Final[int] = 200
 EMOJI_THUMB_CACHE_TTL_SECONDS: Final[int] = 86_400
 
 TRASH_RETENTION_DAYS: Final[int] = 30
 MAX_REVISIONS_PER_ARTICLE: Final[int] = 30
+MAX_SNIPPETS_PER_USER: Final[int] = 50
 SCHEDULER_POLL_INTERVAL_SECONDS: Final[int] = 30
 SCHEDULER_BATCH_SIZE: Final[int] = 10
 SCHEDULER_LOCK_TIMEOUT_SECONDS: Final[int] = 300
@@ -44,28 +46,9 @@ ALLOWED_BUTTON_TYPES: Final[frozenset[str]] = frozenset(
 ALLOWED_LIST_TYPES: Final[frozenset[str]] = frozenset({"1", "a", "A", "i", "I"})
 ALLOWED_CODE_LANGUAGES: Final[frozenset[str]] = frozenset(
     {
-        "",
-        "python",
-        "javascript",
-        "typescript",
-        "json",
-        "yaml",
-        "toml",
-        "html",
-        "css",
-        "sql",
-        "bash",
-        "sh",
-        "go",
-        "rust",
-        "c",
-        "cpp",
-        "java",
-        "kotlin",
-        "swift",
-        "php",
-        "markdown",
-        "xml",
+        "", "python", "javascript", "typescript", "json", "yaml", "toml",
+        "html", "css", "sql", "bash", "sh", "go", "rust", "c", "cpp",
+        "java", "kotlin", "swift", "php", "markdown", "xml",
     }
 )
 

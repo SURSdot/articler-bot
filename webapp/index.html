@@ -23,20 +23,14 @@
     <link rel="preconnect" href="https://fonts.cdnfonts.com" crossorigin />
     <link href="https://fonts.cdnfonts.com/css/akrobat" rel="stylesheet" />
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="styles.css?v=14" />
+    <link rel="stylesheet" href="styles.css?v=15" />
   </head>
   <body>
     <div id="app" class="studio">
       <header class="studio-header">
         <div class="studio-header__inner">
           <div class="studio-header__brand">
-            <img
-              src="Articler_Logo.svg?v=14"
-              alt="Articler"
-              class="brand-logo"
-              width="24"
-              height="24"
-            />
+            <img src="Articler_Logo.svg?v=14" alt="Articler" class="brand-logo" width="24" height="24" />
             <span class="brand-name">Articler</span>
             <span id="save-status" class="save-status hidden" aria-live="polite">Готово</span>
           </div>
@@ -48,15 +42,7 @@
             <button id="btn-open-revisions" class="btn btn--ghost btn--sm hidden" type="button">Версии</button>
             <button id="btn-header-update-post" class="btn btn--secondary btn--sm hidden" type="button">Обновить пост</button>
             <button id="btn-save-now" class="btn btn--primary btn--sm hidden" type="button">Сохранить</button>
-            <button
-              id="theme-toggle"
-              class="btn btn--ghost btn--sm"
-              type="button"
-              aria-label="Переключить тему оформления"
-              aria-pressed="false"
-            >
-              Тема
-            </button>
+            <button id="theme-toggle" class="btn btn--ghost btn--sm" type="button" aria-label="Переключить тему оформления" aria-pressed="false">Тема</button>
           </div>
         </div>
         <div id="usage-rail" class="progress-rail hidden" aria-hidden="true">
@@ -67,18 +53,10 @@
       <div class="studio-body">
         <aside id="tabs-rail" class="studio-rail">
           <nav id="tabs" class="studio-nav hidden" role="tablist" aria-label="Разделы статьи">
-            <button class="studio-nav__item active" data-tab="editor" type="button" role="tab" aria-selected="true">
-              Редактор
-            </button>
-            <button class="studio-nav__item" data-tab="preview" type="button" role="tab" aria-selected="false">
-              Превью
-            </button>
-            <button class="studio-nav__item" data-tab="publish" type="button" role="tab" aria-selected="false">
-              Публикация
-            </button>
-            <button class="studio-nav__item" data-tab="media" type="button" role="tab" aria-selected="false">
-              Медиа
-            </button>
+            <button class="studio-nav__item active" data-tab="editor" type="button" role="tab" aria-selected="true">Редактор</button>
+            <button class="studio-nav__item" data-tab="preview" type="button" role="tab" aria-selected="false">Превью</button>
+            <button class="studio-nav__item" data-tab="publish" type="button" role="tab" aria-selected="false">Публикация</button>
+            <button class="studio-nav__item" data-tab="media" type="button" role="tab" aria-selected="false">Медиа</button>
           </nav>
         </aside>
 
@@ -90,6 +68,7 @@
                 <p class="page-lead">Черновики, отложенные выпуски, опубликованные посты и корзина.</p>
               </div>
               <div class="head-actions">
+                <button id="btn-open-templates-list" class="btn btn--secondary" type="button">Шаблоны</button>
                 <button id="btn-open-import-list" class="btn btn--secondary" type="button">Импорт</button>
                 <button id="btn-create-article" class="btn btn--primary" type="button">Новая статья</button>
               </div>
@@ -103,13 +82,7 @@
                 <button class="filter-tab" data-status="scheduled" type="button" role="tab" aria-selected="false">Отложенные</button>
                 <button class="filter-tab" data-status="trash" type="button" role="tab" aria-selected="false">Корзина</button>
               </div>
-              <input
-                id="articles-search"
-                class="input articles-search"
-                type="search"
-                placeholder="Поиск по названию"
-                aria-label="Поиск статей по названию"
-              />
+              <input id="articles-search" class="input articles-search" type="search" placeholder="Поиск по названию" aria-label="Поиск статей по названию" />
             </div>
 
             <div id="articles-list" class="articles-table"></div>
@@ -121,37 +94,23 @@
                 <div id="offline-banner" class="notice notice--warn hidden"></div>
                 <section class="title-block">
                   <label class="field__label" for="article-title">Название черновика</label>
-                  <input
-                    id="article-title"
-                    class="input-display"
-                    type="text"
-                    maxlength="160"
-                    placeholder="Введите название статьи"
-                  />
+                  <input id="article-title" class="input-display" type="text" maxlength="160" placeholder="Введите название статьи" />
                   <div class="options-row">
-                    <label class="check-option">
-                      <input id="setting-rtl" type="checkbox" />
-                      <span>Направление справа налево (RTL)</span>
-                    </label>
-                    <label class="check-option">
-                      <input id="setting-skip-entities" type="checkbox" />
-                      <span>Отключить автоопределение ссылок</span>
-                    </label>
+                    <label class="check-option"><input id="setting-rtl" type="checkbox" /><span>Направление справа налево (RTL)</span></label>
+                    <label class="check-option"><input id="setting-skip-entities" type="checkbox" /><span>Отключить автоопределение ссылок</span></label>
                   </div>
                 </section>
-
                 <div id="blocks-container" class="blocks-stack"></div>
               </div>
 
-              <aside class="palette-panel" aria-label="Палитра блоков">
+              <aside class="palette-panel" aria-label="Инструменты и палитра блоков">
                 <div class="palette-panel__sticky">
-                  <div class="palette-import-box">
-                    <button id="btn-open-import-editor" class="btn btn--secondary palette-import-btn" type="button">
-                      Импорт разметки
-                    </button>
-                    <button id="btn-open-emoji-palette" class="btn btn--secondary palette-import-btn" type="button" style="margin-top:8px;">
-                      Премиум-эмодзи
-                    </button>
+                  <div class="palette-tools">
+                    <button id="btn-build-toc" class="btn btn--primary palette-import-btn" type="button">Собрать оглавление</button>
+                    <button id="btn-open-cover" class="btn btn--secondary palette-import-btn" type="button">Создать обложку</button>
+                    <button id="btn-open-templates-editor" class="btn btn--secondary palette-import-btn" type="button">Шаблоны и сниппеты</button>
+                    <button id="btn-open-import-editor" class="btn btn--secondary palette-import-btn" type="button">Импорт разметки</button>
+                    <button id="btn-open-emoji-palette" class="btn btn--secondary palette-import-btn" type="button">Премиум-эмодзи</button>
                   </div>
                   <h2 class="section-heading">Добавить блок</h2>
                   <p class="section-hint">Порядок меняется перетаскиванием за ⋮⋮ или стрелками.</p>
@@ -165,7 +124,7 @@
             <div class="page-head">
               <div>
                 <h1 class="page-title">Превью</h1>
-                <p class="page-lead">Предпросмотр нативной вёрстки и итогового Rich HTML.</p>
+                <p class="page-lead">Нативная вёрстка, линия сворачивания «Показать ещё» (~8 000 символов) и итоговый Rich HTML.</p>
               </div>
               <button id="btn-refresh-preview" class="btn btn--secondary" type="button">Обновить</button>
             </div>
@@ -203,9 +162,7 @@
 
             <section class="sheet-section">
               <h2 class="section-heading">Новая или отложенная публикация</h2>
-              <div id="publish-channels-empty" class="notice hidden">
-                Каналы ещё не подключены. Добавьте бота администратором с правом публикации и привяжите канал ниже.
-              </div>
+              <div id="publish-channels-empty" class="notice hidden">Каналы ещё не подключены. Добавьте бота администратором с правом публикации и привяжите канал ниже.</div>
               <div class="field-group">
                 <label class="field__label" for="publish-channel-select">Канал назначения</label>
                 <select id="publish-channel-select" class="input"></select>
@@ -216,24 +173,15 @@
                   <button class="segmented__btn active" data-delivery="direct" type="button" aria-pressed="true">Напрямую</button>
                   <button class="segmented__btn" data-delivery="forward" type="button" aria-pressed="false">Пересылка (эмодзи)</button>
                 </div>
-                <p id="delivery-mode-hint" class="section-hint" style="margin-top:6px;margin-bottom:0;">
-                  Прямая отправка позволяет потом редактировать пост в канале.
-                </p>
+                <p id="delivery-mode-hint" class="section-hint" style="margin-top:6px;margin-bottom:0;">Прямая отправка позволяет потом редактировать пост в канале.</p>
               </div>
               <div class="options-row">
-                <label class="check-option">
-                  <input id="opt-silent" type="checkbox" />
-                  <span>Отправить без уведомления</span>
-                </label>
-                <label class="check-option">
-                  <input id="opt-protect" type="checkbox" />
-                  <span>Защитить от пересылки и сохранения</span>
-                </label>
+                <label class="check-option"><input id="opt-silent" type="checkbox" /><span>Отправить без уведомления</span></label>
+                <label class="check-option"><input id="opt-protect" type="checkbox" /><span>Защитить от пересылки и сохранения</span></label>
               </div>
               <div class="actions-row">
                 <button id="btn-publish-new" class="btn btn--primary" type="button">Опубликовать сейчас</button>
               </div>
-
               <div class="schedule-box">
                 <label class="field__label" for="schedule-datetime">Или запланировать на дату и время</label>
                 <div class="inline-form">
@@ -246,9 +194,7 @@
             <section class="sheet-section">
               <div class="section-bar">
                 <h2 class="section-heading">Опубликованные копии</h2>
-                <button id="btn-publish-update-all" class="btn btn--secondary btn--sm hidden" type="button">
-                  Обновить все
-                </button>
+                <button id="btn-publish-update-all" class="btn btn--secondary btn--sm hidden" type="button">Обновить все</button>
               </div>
               <div id="publications-list" class="list-rows"></div>
             </section>
@@ -277,12 +223,7 @@
               </div>
               <label class="btn btn--primary upload-trigger">
                 Загрузить файл
-                <input
-                  id="media-file-input"
-                  type="file"
-                  hidden
-                  accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,audio/mpeg,audio/ogg,audio/mp4,application/pdf,application/zip,text/plain"
-                />
+                <input id="media-file-input" type="file" hidden accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,audio/mpeg,audio/ogg,audio/mp4,application/pdf,application/zip,text/plain" />
               </label>
             </div>
             <p class="section-hint">Любое фото, видео, аудио или файл, отправленные боту в чат, также попадают сюда.</p>
@@ -291,7 +232,7 @@
         </div>
       </div>
 
-      <!-- Модальное окно импорта готовой разметки -->
+      <!-- Модальное окно: Импорт разметки -->
       <div id="import-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
         <div class="modal__backdrop" data-close-modal="import"></div>
         <div class="modal__panel">
@@ -302,7 +243,6 @@
             </div>
             <button id="btn-close-import" class="icon-btn" type="button" aria-label="Закрыть окно импорта">✕</button>
           </div>
-
           <div class="modal__controls">
             <div class="field-group">
               <span class="field__label">Формат</span>
@@ -312,7 +252,6 @@
                 <button class="segmented__btn" data-format="html" type="button" aria-pressed="false">HTML</button>
               </div>
             </div>
-
             <div id="import-mode-group-wrap" class="field-group hidden">
               <span class="field__label">Куда вставить</span>
               <div id="import-mode-group" class="segmented" role="radiogroup" aria-label="Режим вставки">
@@ -321,12 +260,10 @@
               </div>
             </div>
           </div>
-
           <div id="import-title-wrap" class="field-group">
             <label class="field__label" for="import-title-input">Название черновика (если пусто — возьмём из первого заголовка)</label>
             <input id="import-title-input" class="input" type="text" maxlength="160" placeholder="Определится автоматически" />
           </div>
-
           <div class="field-group">
             <div class="section-bar">
               <label class="field__label" for="import-textarea" style="margin-bottom:0;">Текст с разметкой</label>
@@ -335,18 +272,10 @@
                 <input id="import-file-input" type="file" hidden accept=".md,.markdown,.txt,.html,.htm,text/markdown,text/html,text/plain" />
               </label>
             </div>
-            <textarea
-              id="import-textarea"
-              class="textarea textarea--code import-textarea"
-              placeholder="# Заголовок статьи&#10;&#10;Абзац с **жирным**, *курсивом*, [ссылкой](https://example.com) и `кодом`."
-            ></textarea>
-            <p class="import-hint">
-              Поддерживаются заголовки, списки, чек-листы, цитаты, код, формулы, таблицы, изображения, спойлеры <code>:::details</code> и Telegram Rich HTML.
-            </p>
+            <textarea id="import-textarea" class="textarea textarea--code import-textarea" placeholder="# Заголовок статьи&#10;&#10;Абзац с **жирным**, *курсивом*, [ссылкой](https://example.com) и `кодом`."></textarea>
+            <p class="import-hint">Поддерживаются заголовки, списки, чек-листы, цитаты, код, формулы, таблицы, изображения, спойлеры <code>:::details</code> и Telegram Rich HTML.</p>
           </div>
-
           <div id="import-error" class="notice notice--warn hidden" role="alert"></div>
-
           <div class="modal__foot">
             <button id="btn-cancel-import" class="btn btn--secondary" type="button">Отмена</button>
             <button id="btn-submit-import" class="btn btn--primary" type="button">Импортировать</button>
@@ -354,7 +283,7 @@
         </div>
       </div>
 
-      <!-- Модальное окно истории версий -->
+      <!-- Модальное окно: История версий -->
       <div id="revisions-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="revisions-modal-title">
         <div class="modal__backdrop" data-close-modal="revisions"></div>
         <div class="modal__panel">
@@ -373,9 +302,133 @@
         </div>
       </div>
 
+      <!-- Модальное окно: Генератор обложек -->
+      <div id="cover-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="cover-modal-title">
+        <div class="modal__backdrop" data-close-modal="cover"></div>
+        <div class="modal__panel modal__panel--wide">
+          <div class="modal__head">
+            <div>
+              <h2 id="cover-modal-title" class="modal__title">Генератор обложек</h2>
+              <p class="modal__subtitle">Швейцарская вёрстка на шрифте Articulat CF — вставка в начало статьи или скачивание PNG.</p>
+            </div>
+            <button id="btn-close-cover" class="icon-btn" type="button" aria-label="Закрыть генератор обложек">✕</button>
+          </div>
+          <div class="cover-layout">
+            <div class="cover-preview-wrap">
+              <canvas id="cover-canvas" class="cover-canvas"></canvas>
+            </div>
+            <div class="cover-controls">
+              <div class="row-2">
+                <div class="field-group">
+                  <label class="field__label" for="cover-template-select">Макет</label>
+                  <select id="cover-template-select" class="input"></select>
+                </div>
+                <div class="field-group">
+                  <label class="field__label" for="cover-size-select">Размер</label>
+                  <select id="cover-size-select" class="input"></select>
+                </div>
+              </div>
+              <div class="field-group">
+                <label class="field__label" for="cover-title-input">Заголовок</label>
+                <textarea id="cover-title-input" class="textarea" style="min-height:74px;" maxlength="160" placeholder="Заголовок обложки"></textarea>
+              </div>
+              <div class="row-2">
+                <div class="field-group">
+                  <label class="field__label" for="cover-rubric-input">Рубрика</label>
+                  <input id="cover-rubric-input" class="input" type="text" maxlength="40" placeholder="Разбор / Гайд" />
+                </div>
+                <div class="field-group">
+                  <label class="field__label" for="cover-meta-input">Автор или дата</label>
+                  <input id="cover-meta-input" class="input" type="text" maxlength="60" placeholder="Январь 2027" />
+                </div>
+              </div>
+              <div id="cover-photo-wrap" class="field-group hidden">
+                <span class="field__label">Фоновое фото</span>
+                <div class="block-media-actions">
+                  <label class="btn btn--secondary btn--sm upload-trigger">
+                    Выбрать фото
+                    <input id="cover-photo-input" type="file" hidden accept="image/jpeg,image/png,image/webp" />
+                  </label>
+                  <button id="btn-cover-clear-photo" class="btn btn--ghost btn--sm" type="button">Убрать фото</button>
+                </div>
+              </div>
+              <label class="check-option">
+                <input id="cover-show-logo" type="checkbox" checked />
+                <span>Показывать логотип Articler</span>
+              </label>
+            </div>
+          </div>
+          <div class="modal__foot">
+            <button id="btn-cancel-cover" class="btn btn--ghost" type="button">Закрыть</button>
+            <button id="btn-cover-download" class="btn btn--secondary" type="button">Скачать PNG</button>
+            <button id="btn-cover-insert" class="btn btn--primary" type="button">Вставить в статью</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Модальное окно: Шаблоны и сниппеты -->
+      <div id="templates-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="templates-modal-title">
+        <div class="modal__backdrop" data-close-modal="templates"></div>
+        <div class="modal__panel modal__panel--wide">
+          <div class="modal__head">
+            <div>
+              <h2 id="templates-modal-title" class="modal__title">Шаблоны и сниппеты</h2>
+              <p class="modal__subtitle">Готовые структуры выпусков и переиспользуемые блоки с автообновлением во всех черновиках.</p>
+            </div>
+            <button id="btn-close-templates" class="icon-btn" type="button" aria-label="Закрыть библиотеку шаблонов">✕</button>
+          </div>
+          <div class="section-bar" style="margin-bottom:0;flex-wrap:wrap;">
+            <div id="templates-tab-group" class="segmented" role="tablist" aria-label="Раздел библиотеки">
+              <button class="segmented__btn active" data-lib-tab="builtin" type="button" aria-pressed="true">Базовые</button>
+              <button class="segmented__btn" data-lib-tab="templates" type="button" aria-pressed="false">Мои шаблоны</button>
+              <button class="segmented__btn" data-lib-tab="snippets" type="button" aria-pressed="false">Сниппеты</button>
+            </div>
+            <div id="templates-save-bar" class="hidden">
+              <button id="btn-templates-save-current" class="btn btn--secondary btn--sm" type="button">Сохранить статью как шаблон</button>
+            </div>
+          </div>
+          <div id="templates-list-container" class="templates-grid"></div>
+        </div>
+      </div>
+
+      <!-- Модальное окно: Редактирование сниппета -->
+      <div id="snippet-edit-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="snippet-edit-title-head">
+        <div class="modal__backdrop" data-close-modal="snippet-edit"></div>
+        <div class="modal__panel">
+          <div class="modal__head">
+            <div>
+              <h2 id="snippet-edit-title-head" class="modal__title">Редактировать сниппет</h2>
+              <p class="modal__subtitle">Можно обновить текст сразу во всех статьях, куда был вставлен этот сниппет.</p>
+            </div>
+            <button id="btn-close-snippet-edit" class="icon-btn" type="button" aria-label="Закрыть редактирование сниппета">✕</button>
+          </div>
+          <div class="field-group">
+            <label class="field__label" for="snippet-edit-title">Название</label>
+            <input id="snippet-edit-title" class="input" type="text" maxlength="120" />
+          </div>
+          <div class="field-group">
+            <label class="field__label" for="snippet-edit-desc">Описание</label>
+            <input id="snippet-edit-desc" class="input" type="text" maxlength="240" placeholder="Необязательно" />
+          </div>
+          <div id="snippet-edit-text-wrap" class="field-group">
+            <label class="field__label" for="snippet-edit-text">Текст блока (HTML разрешён)</label>
+            <textarea id="snippet-edit-text" class="textarea textarea--code" style="min-height:110px;"></textarea>
+          </div>
+          <p id="snippet-edit-note" class="section-hint hidden" style="margin-bottom:0;"></p>
+          <label class="check-option">
+            <input id="snippet-edit-propagate" type="checkbox" checked />
+            <span>Обновить во всех активных статьях и черновиках</span>
+          </label>
+          <div class="modal__foot">
+            <button id="btn-cancel-snippet-edit" class="btn btn--secondary" type="button">Отмена</button>
+            <button id="btn-save-snippet-edit" class="btn btn--primary" type="button">Сохранить</button>
+          </div>
+        </div>
+      </div>
+
       <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
     </div>
 
-    <script type="module" src="app.js?v=14"></script>
+    <script type="module" src="app.js?v=15"></script>
   </body>
 </html>
